@@ -1,0 +1,54 @@
+import { Semaphore } from './semaphore';
+
+export class CrmClient {
+  private readonly semaphore = new Semaphore(3);
+
+  constructor(readonly baseUrl: string, readonly apiToken: string) {}
+
+  get<T>(path: string): Promise<T> {
+    return this.request(`${this.baseUrl}${path}`);
+  }
+
+  async getOptional<T>(path: string): Promise<T | null> {
+    await this.semaphore.acquire();
+    const controller = new AbortController();
+    const timeout    = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`, { headers: this.authHeaders(), signal: controller.signal });
+      if (!res.ok) return null;
+      return res.json() as Promise<T>;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      this.semaphore.release();
+    }
+  }
+
+  async request<T>(url: string, attempt = 0): Promise<T> {
+    await this.semaphore.acquire();
+    const controller = new AbortController();
+    const timeout    = setTimeout(() => controller.abort(), 10_000);
+    let res: Response;
+    try {
+      res = await fetch(url, { headers: this.authHeaders(), signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+      this.semaphore.release();
+    }
+
+    if (res.status === 429 && attempt < 4) {
+      const retryAfter = res.headers.get('Retry-After');
+      const delay = retryAfter ? Number(retryAfter) * 1000 : Math.min(1000 * 2 ** attempt, 16000);
+      await new Promise(r => setTimeout(r, delay));
+      return this.request(url, attempt + 1);
+    }
+
+    if (!res.ok) throw new Error(`Fetch ${url} → HTTP ${res.status}`);
+    return res.json() as Promise<T>;
+  }
+
+  authHeaders(): Record<string, string> {
+    return this.apiToken ? { Authorization: `Bearer ${this.apiToken}` } : {};
+  }
+}

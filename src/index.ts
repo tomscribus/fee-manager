@@ -1,36 +1,27 @@
-import { Hono } from 'hono';
+import { join } from 'path';
 import { db } from './infrastructure/db/client';
-import { RuleRepository } from './infrastructure/db/rule-repository';
-import { StatementRepository } from './infrastructure/db/statement-repository';
-import { RuleEngine } from './application/rule-engine';
-import { StatementService } from './application/statement-service';
-import { rulesRouter } from './routes/rules';
-import { engineRouter } from './routes/engine';
-import { commerciauxRouter } from './routes/commerciaux';
-import { statementsRouter } from './routes/statements';
-import { commercialRouter } from './routes/commercial';
-import { dataSourcesRouter } from './routes/datasources';
-import { DataSourceRepository } from './infrastructure/db/data-source-repository';
+import { CrmClient } from './infrastructure/crm-client';
+import { analyzeInvoice } from './application/ocr-service';
+import { buildApp } from './app';
+import type { InvoiceBackend } from './routes/statements';
 
-const repository        = new RuleRepository(db);
-const statementRepo     = new StatementRepository(db);
-const dataSourceRepo    = new DataSourceRepository(db);
-const engine            = new RuleEngine(repository, dataSourceRepo);
-const statementService  = new StatementService(statementRepo, engine);
+await Bun.write('./uploads/invoices/.gitkeep', '');
 
-const app = new Hono();
+const UPLOADS_DIR = './uploads/invoices';
 
-app.onError((err, c) => {
-  console.error(err);
-  return c.json({ error: err.message }, 500);
-});
+const bunInvoiceBackend: InvoiceBackend = {
+  async store(id, file) {
+    const ext      = file.name.split('.').pop() ?? 'bin';
+    const filename = `statement-${id}-${Date.now()}.${ext}`;
+    const path     = join(UPLOADS_DIR, filename);
+    await Bun.write(path, file);
+    return path;
+  },
+  analyze: analyzeInvoice,
+};
 
-app.route('/api/rules',        rulesRouter(repository));
-app.route('/api/engine',       engineRouter(engine));
-app.route('/api/commerciaux',  commerciauxRouter());
-app.route('/api/statements',   statementsRouter(statementService));
-app.route('/api/commercial',   commercialRouter(statementRepo, statementService));
-app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo));
+const crm = new CrmClient(process.env.CRM_BASE_URL ?? '', process.env.CRM_API_TOKEN ?? '');
+const app = buildApp({ db, crm, invoiceBackend: bunInvoiceBackend });
 
 export default {
   port: 3000,

@@ -1,83 +1,215 @@
-import { sqliteTable, integer, text, real } from 'drizzle-orm/sqlite-core';
-import { sql, relations } from 'drizzle-orm';
-import { ConditionType, ConclusionType, type ConditionParams, type ConclusionParams, type DataSourceProperty } from '../../domain/rule';
+import { sqliteTable, integer, text, real } from "drizzle-orm/sqlite-core";
+import { sql, relations } from "drizzle-orm";
+import {
+  ConditionType,
+  ConclusionType,
+  type ConditionParams,
+  type ConclusionParams,
+  type DataSourceProperty,
+  type RoleFilter,
+} from "../../domain/rule";
 
-export const dataSources = sqliteTable('data_sources', {
-  id:         integer('id').primaryKey({ autoIncrement: true }),
-  name:       text('name').notNull(),
-  url:        text('url').notNull(),
-  method:     text('method').$type<'GET' | 'POST'>().notNull().default('GET'),
-  headers:    text('headers', { mode: 'json' }).$type<Record<string, string>>().notNull().default({}),
-  properties: text('properties', { mode: 'json' }).$type<DataSourceProperty[]>().notNull().default([]),
-  isRoot:     integer('is_root', { mode: 'boolean' }).notNull().default(false),
-  isGlobal:   integer('is_global', { mode: 'boolean' }).notNull().default(false),
-  parentDsId: integer('parent_ds_id'),
-  createdAt:  text('created_at').notNull().default(sql`(datetime('now'))`),
-  updatedAt:  text('updated_at').notNull().default(sql`(datetime('now'))`),
-});
-
-export const rules = sqliteTable('rules', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  name: text('name').notNull(),
-  priority: integer('priority').notNull().default(0),
-  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
-  parentRuleId:   integer('parent_rule_id'),
-  conclusionMode: text('conclusion_mode').$type<'replace' | 'add' | 'multiply' | 'divide'>().notNull().default('replace'),
-  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
-  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
-});
-
-export const ruleConditions = sqliteTable('rule_conditions', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  ruleId: integer('rule_id')
+export const dataSources = sqliteTable("data_sources", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  method: text("method").$type<"GET" | "POST">().notNull().default("GET"),
+  headers: text("headers", { mode: "json" })
+    .$type<Record<string, string>>()
     .notNull()
-    .references(() => rules.id, { onDelete: 'cascade' }),
-  type: text('type').$type<ConditionType>().notNull(),
-  params: text('params', { mode: 'json' }).$type<ConditionParams>().notNull(),
-  dataSourceId: integer('data_source_id').references(() => dataSources.id, { onDelete: 'set null' }),
-  sortOrder: integer('sort_order').notNull().default(0),
-  logicalOperator: text('logical_operator').$type<'and' | 'or'>().notNull().default('and'),
+    .default({}),
+  properties: text("properties", { mode: "json" })
+    .$type<DataSourceProperty[]>()
+    .notNull()
+    .default([]),
+  roleFilters: text("role_filters", { mode: "json" })
+    .$type<RoleFilter[]>()
+    .notNull()
+    .default([]),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
-export const ruleConclusions = sqliteTable('rule_conclusions', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  ruleId: integer('rule_id')
+export const ruleSets = sqliteTable("rule_sets", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  // The data source (CRM feed) this set operates on. A set only runs when the
+  // current run targets its data source — that's how internal vs affiliate
+  // rules are kept apart, without the engine knowing any "role".
+  dataSourceId: integer("data_source_id").references(() => dataSources.id, {
+    onDelete: "set null",
+  }),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const ruleSetConditions = sqliteTable("rule_set_conditions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ruleSetId: integer("rule_set_id")
+    .notNull()
+    .references(() => ruleSets.id, { onDelete: "cascade" }),
+  type: text("type").$type<ConditionType>().notNull(),
+  params: text("params", { mode: "json" }).$type<ConditionParams>().notNull(),
+  dataSourceId: integer("data_source_id").references(() => dataSources.id, {
+    onDelete: "set null",
+  }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  logicalOperator: text("logical_operator")
+    .$type<"and" | "or">()
+    .notNull()
+    .default("and"),
+});
+
+export const rules = sqliteTable("rules", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  priority: integer("priority").notNull().default(0),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  ruleSetId: integer("rule_set_id")
+    .notNull()
+    .references(() => ruleSets.id),
+  conditionMode: text("condition_mode")
+    .$type<"each_any_line" | "all_same_line">()
+    .notNull()
+    .default("each_any_line"),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const ruleConditions = sqliteTable("rule_conditions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ruleId: integer("rule_id")
+    .notNull()
+    .references(() => rules.id, { onDelete: "cascade" }),
+  type: text("type").$type<ConditionType>().notNull(),
+  params: text("params", { mode: "json" }).$type<ConditionParams>().notNull(),
+  dataSourceId: integer("data_source_id").references(() => dataSources.id, {
+    onDelete: "set null",
+  }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  logicalOperator: text("logical_operator")
+    .$type<"and" | "or">()
+    .notNull()
+    .default("and"),
+});
+
+export const ruleConclusions = sqliteTable("rule_conclusions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ruleId: integer("rule_id")
     .notNull()
     .unique()
-    .references(() => rules.id, { onDelete: 'cascade' }),
-  type: text('type').$type<ConclusionType>().notNull(),
-  params: text('params', { mode: 'json' }).$type<ConclusionParams>().notNull(),
+    .references(() => rules.id, { onDelete: "cascade" }),
+  type: text("type").$type<ConclusionType>().notNull(),
+  params: text("params", { mode: "json" }).$type<ConclusionParams>().notNull(),
 });
 
-
-export const commissionStatements = sqliteTable('commission_statements', {
-  id:             integer('id').primaryKey({ autoIncrement: true }),
-  commercialId:   integer('commercial_id').notNull(),
-  commercialName: text('commercial_name').notNull(),
-  status:         text('status').$type<'draft' | 'submitted' | 'validated' | 'paid'>().notNull().default('draft'),
-  invoicePath:    text('invoice_path'),
-  total:          real('total').notNull().default(0),
-  createdAt:      text('created_at').notNull().default(sql`(datetime('now'))`),
+export const commissionStatements = sqliteTable("commission_statements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  commercialId: integer("commercial_id").notNull(),
+  commercialName: text("commercial_name").notNull(),
+  status: text("status")
+    .$type<"draft" | "submitted" | "validated" | "paid">()
+    .notNull()
+    .default("draft"),
+  invoicePath: text("invoice_path"),
+  total: real("total").notNull().default(0),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
-export const feeItems = sqliteTable('fee_items', {
-  id:            integer('id').primaryKey({ autoIncrement: true }),
-  statementId:   integer('statement_id').notNull().references(() => commissionStatements.id, { onDelete: 'cascade' }),
-  type:          text('type').$type<'rule_commission' | 'manual'>().notNull().default('rule_commission'),
-  label:         text('label').notNull(),
-  dealProjectId: integer('deal_project_id'),
-  dealName:      text('deal_name'),
-  amount:        real('amount').notNull(),
-  createdAt:     text('created_at').notNull().default(sql`(datetime('now'))`),
+export type RulesDetailEntry = {
+  ruleId: number;
+  ruleName: string;
+  commission: number;
+  op?: "multiply" | "add" | "subtract";
+  value?: number;
+};
+
+export const feeItems = sqliteTable("fee_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  statementId: integer("statement_id")
+    .notNull()
+    .references(() => commissionStatements.id, { onDelete: "cascade" }),
+  type: text("type")
+    .$type<"rule_commission" | "manual">()
+    .notNull()
+    .default("rule_commission"),
+  label: text("label").notNull(),
+  dealProjectId: integer("deal_project_id"),
+  dealName: text("deal_name"),
+  amount: real("amount").notNull(),
+  rulesDetail: text("rules_detail", { mode: "json" }).$type<
+    RulesDetailEntry[]
+  >(),
+  quoteRef: text("quote_ref"),
+  quoteDate: text("quote_date"),
+  contactId: integer("contact_id"),
+  contactName: text("contact_name"),
+  categories: text("categories", { mode: "json" }).$type<string[]>(),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
-export const commissionStatementsRelations = relations(commissionStatements, ({ many }) => ({
-  feeItems: many(feeItems),
-}));
+// Append-only audit trail of mutating admin/user actions (captured by middleware).
+export const auditLog = sqliteTable("audit_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  actorId: integer("actor_id").notNull(),
+  actorName: text("actor_name").notNull(),
+  actorRole: text("actor_role").notNull(),
+  method: text("method").notNull(),
+  path: text("path").notNull(),
+  entityType: text("entity_type"),
+  entityId: integer("entity_id"),
+  status: integer("status").notNull(),
+  payload: text("payload", { mode: "json" }).$type<unknown>(),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const commissionStatementsRelations = relations(
+  commissionStatements,
+  ({ many }) => ({
+    feeItems: many(feeItems),
+  }),
+);
 
 export const feeItemsRelations = relations(feeItems, ({ one }) => ({
-  statement: one(commissionStatements, { fields: [feeItems.statementId], references: [commissionStatements.id] }),
+  statement: one(commissionStatements, {
+    fields: [feeItems.statementId],
+    references: [commissionStatements.id],
+  }),
 }));
+
+export const ruleSetsRelations = relations(ruleSets, ({ many }) => ({
+  conditions: many(ruleSetConditions),
+  rules: many(rules),
+}));
+
+export const ruleSetConditionsRelations = relations(
+  ruleSetConditions,
+  ({ one }) => ({
+    ruleSet: one(ruleSets, {
+      fields: [ruleSetConditions.ruleSetId],
+      references: [ruleSets.id],
+    }),
+  }),
+);
 
 export const rulesRelations = relations(rules, ({ many, one }) => ({
   conditions: many(ruleConditions),
@@ -85,18 +217,22 @@ export const rulesRelations = relations(rules, ({ many, one }) => ({
     fields: [rules.id],
     references: [ruleConclusions.ruleId],
   }),
-  parent: one(rules, {
-    fields: [rules.parentRuleId],
-    references: [rules.id],
-    relationName: 'rule_children',
+  ruleSet: one(ruleSets, {
+    fields: [rules.ruleSetId],
+    references: [ruleSets.id],
   }),
-  children: many(rules, { relationName: 'rule_children' }),
 }));
 
 export const ruleConditionsRelations = relations(ruleConditions, ({ one }) => ({
   rule: one(rules, { fields: [ruleConditions.ruleId], references: [rules.id] }),
 }));
 
-export const ruleConclusionsRelations = relations(ruleConclusions, ({ one }) => ({
-  rule: one(rules, { fields: [ruleConclusions.ruleId], references: [rules.id] }),
-}));
+export const ruleConclusionsRelations = relations(
+  ruleConclusions,
+  ({ one }) => ({
+    rule: one(rules, {
+      fields: [ruleConclusions.ruleId],
+      references: [rules.id],
+    }),
+  }),
+);

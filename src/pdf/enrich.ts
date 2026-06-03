@@ -1,26 +1,12 @@
 import type { FeeItem } from '../infrastructure/db/statement-repository';
 import type { PdfLineItem } from './StatementDocument';
+import type { CrmClient } from '../infrastructure/crm-client';
 
-const BASE  = process.env.CRM_BASE_URL  ?? '';
-const TOKEN = process.env.CRM_API_TOKEN ?? '';
+type ContactDto = { first_name?: string; last_name?: string; user_name?: string };
+type ContactResponse = { contact?: ContactDto; data?: ContactDto } & ContactDto;
 
-const headers = { Authorization: `Bearer ${TOKEN}` };
-
-async function fetchJson(path: string): Promise<unknown> {
-  const res = await fetch(`${BASE}${path}`, { headers });
-  if (!res.ok) return null;
-  return res.json();
-}
-
-async function getEstimate(id: number): Promise<{ contact_id: number; quote_ref: string } | null> {
-  const json = await fetchJson(`/estimates/${id}`) as any;
-  const data = json?.data ?? json;
-  if (!data?.id) return null;
-  return { contact_id: data.contact_id, quote_ref: data.quote_ref ?? '' };
-}
-
-async function getContactName(id: number): Promise<string> {
-  const json = await fetchJson(`/contacts/${id}`) as any;
+async function fetchContactName(crm: CrmClient, id: number): Promise<string> {
+  const json = await crm.getOptional<ContactResponse>(`/contacts/${id}`);
   const ct = json?.contact ?? json?.data ?? json;
   if (!ct) return '';
   const first = (ct.first_name ?? '').trim();
@@ -28,32 +14,26 @@ async function getContactName(id: number): Promise<string> {
   return [first, last].filter(Boolean).join(' ') || ct.user_name || '';
 }
 
-export async function enrichItems(items: FeeItem[]): Promise<PdfLineItem[]> {
-  const estimateIds = [...new Set(items.map(i => i.dealProjectId).filter((id): id is number => id !== null))];
+export async function enrichItems(crm: CrmClient, items: FeeItem[]): Promise<PdfLineItem[]> {
+  // Fetch contact names only for items that have a contactId but no stored contactName
+  const missingContactIds = [...new Set(
+    items
+      .filter(i => i.contactId != null && !i.contactName)
+      .map(i => i.contactId as number),
+  )];
 
-  const estimateMap = new Map<number, { contact_id: number; quote_ref: string }>();
-  await Promise.all(estimateIds.map(async id => {
-    const est = await getEstimate(id);
-    if (est) estimateMap.set(id, est);
-  }));
-
-  const contactIds = [...new Set([...estimateMap.values()].map(e => e.contact_id))];
   const contactMap = new Map<number, string>();
-  await Promise.all(contactIds.map(async id => {
-    const name = await getContactName(id);
-    contactMap.set(id, name);
+  await Promise.all(missingContactIds.map(async id => {
+    contactMap.set(id, await fetchContactName(crm, id));
   }));
 
-  return items.map((item, i) => {
-    const est  = item.dealProjectId ? estimateMap.get(item.dealProjectId) : undefined;
-    const name = est ? (contactMap.get(est.contact_id) ?? '') : '';
-    return {
-      index:       i + 1,
-      contactId:   est?.contact_id ?? null,
-      contactName: name,
-      label:       item.label,
-      quoteRef:    est?.quote_ref ?? '',
-      amountHt:    item.amount,
-    };
-  });
+  return items.map((item, i) => ({
+    index:       i + 1,
+    contactId:   item.contactId ?? null,
+    contactName: item.contactName || (item.contactId ? (contactMap.get(item.contactId) ?? '') : ''),
+    label:       item.label,
+    quoteRef:    item.quoteRef ?? '',
+    quoteDate:   item.quoteDate ?? null,
+    amountHt:    item.amount,
+  }));
 }

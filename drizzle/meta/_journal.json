@@ -5,64 +5,36 @@
     {
       "idx": 0,
       "version": "6",
-      "when": 1777991684514,
-      "tag": "0000_curvy_zeigeist",
+      "when": 1780998894215,
+      "tag": "0000_charming_crystal",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "6",
-      "when": 1777999128363,
-      "tag": "0001_jazzy_pretty_boy",
+      "when": 1781002085566,
+      "tag": "0001_overrated_vertigo",
       "breakpoints": true
     },
     {
       "idx": 2,
       "version": "6",
-      "when": 1778000000000,
-      "tag": "0002_rename_invoices_to_sales",
+      "when": 1781023843721,
+      "tag": "0002_acoustic_korvac",
       "breakpoints": true
     },
     {
       "idx": 3,
       "version": "6",
-      "when": 1778000000001,
-      "tag": "0003_sales_number_unique",
+      "when": 1781106093731,
+      "tag": "0003_free_spot",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "6",
-      "when": 1778000000002,
-      "tag": "0004_add_scope_to_conditions_and_conclusions",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "6",
-      "when": 1778000000003,
-      "tag": "0005_commission_statements_and_fee_items",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "6",
-      "when": 1779278400000,
-      "tag": "0006_data_sources",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "6",
-      "when": 1779364800000,
-      "tag": "0007_data_sources_is_root",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "6",
-      "when": 1748304000000,
-      "tag": "0008_data_sources_parent",
+      "when": 1781388216530,
+      "tag": "0004_supreme_agent_brand",
       "breakpoints": true
     }
   ]

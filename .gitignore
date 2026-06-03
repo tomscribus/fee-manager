@@ -15,6 +15,12 @@ node_modules/
 dist/
 build/
 
+# Wrangler
+.wrangler/
+uploads/invoices/*.pdf
+uploads/invoices/*.jpg
+uploads/invoices/*.png
+
 # Logs
 *.log
 logs/
@@ -30,3 +36,4 @@ Thumbs.db
 
 # Claude
 .claude/
+.dev.vars

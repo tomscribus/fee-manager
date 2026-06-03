@@ -1,0 +1,72 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { HTTPException } from 'hono/http-exception';
+import type { Db } from './infrastructure/db/client';
+import { RuleRepository } from './infrastructure/db/rule-repository';
+import { RuleSetRepository } from './infrastructure/db/rule-set-repository';
+import { StatementRepository } from './infrastructure/db/statement-repository';
+import { DataSourceRepository } from './infrastructure/db/data-source-repository';
+import { AuditRepository } from './infrastructure/db/audit-repository';
+import { CommissionEngine } from './application/commission-engine';
+import { StatementService } from './application/statement-service';
+import { IntrospectionService } from './application/introspection-service';
+import type { CrmClient } from './infrastructure/crm-client';
+import { rulesRouter } from './routes/rules';
+import { ruleSetsRouter } from './routes/rule-sets';
+import { commerciauxRouter } from './routes/commerciaux';
+import { statementsRouter, type InvoiceBackend } from './routes/statements';
+import { dataSourcesRouter } from './routes/datasources';
+import { auditRouter } from './routes/audit';
+import { authMiddleware, type HonoEnv } from './middleware/auth';
+import { auditMiddleware } from './middleware/audit';
+
+export type AppDeps = {
+  db:             Db;
+  crm:            CrmClient;
+  invoiceBackend: InvoiceBackend;
+  corsOrigins?:   string[];
+};
+
+// Wires the dependency graph and mounts the routes. Both entrypoints (the
+// Cloudflare Worker and the local bun server) only differ by their db, CRM,
+// invoice backend and CORS — everything else lives here.
+export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
+  const ruleRepo       = new RuleRepository(db);
+  const ruleSetRepo    = new RuleSetRepository(db);
+  const statementRepo  = new StatementRepository(db);
+  const dataSourceRepo = new DataSourceRepository(db);
+  const auditRepo      = new AuditRepository(db);
+  const engine         = new CommissionEngine(ruleRepo, ruleSetRepo, crm);
+  const statementSvc   = new StatementService(statementRepo, dataSourceRepo, engine);
+  const introspection  = new IntrospectionService(crm.baseUrl, crm.apiToken);
+
+  const app = new Hono<HonoEnv>();
+
+  app.onError((err, c) => {
+    // Intentional, client-facing errors carry their own status/message.
+    if (err instanceof HTTPException) return err.getResponse();
+    // Everything else is unexpected: log the detail, never leak it to the client.
+    console.error(err);
+    return c.json({ error: 'Erreur interne du serveur' }, 500);
+  });
+
+  if (corsOrigins) {
+    app.use(cors({
+      origin:       corsOrigins,
+      allowHeaders: ['Authorization', 'Content-Type'],
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    }));
+  }
+
+  app.use(authMiddleware);
+  app.use(auditMiddleware(auditRepo));
+
+  app.route('/api/rules',        rulesRouter(ruleRepo));
+  app.route('/api/rule-sets',    ruleSetsRouter(ruleSetRepo));
+  app.route('/api/commerciaux',  commerciauxRouter(crm));
+  app.route('/api/statements',   statementsRouter(statementSvc, crm, invoiceBackend));
+  app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
+  app.route('/api/audit',        auditRouter(auditRepo));
+
+  return app;
+}

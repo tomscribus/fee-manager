@@ -1,0 +1,178 @@
+import { test, expect, describe } from 'bun:test';
+import { RuleEngine, type RuleRecord } from './rule-engine';
+import {
+  ConditionType,
+  ConclusionType,
+  type Rule,
+  type RuleSet,
+  type Condition,
+  type Conclusion,
+  type ConditionParams,
+} from './rule';
+
+const engine = new RuleEngine();
+
+// ── fixtures ──────────────────────────────────────────────────────────────────
+
+function cond(type: ConditionType, params: ConditionParams): Condition {
+  return { type, params, dataSourceId: null, sortOrder: 0 };
+}
+
+function rule(o: Partial<Rule> & { id: number; ruleSetId: number; conclusion: Conclusion }): Rule {
+  return {
+    name:          `rule-${o.id}`,
+    priority:      0,
+    enabled:       true,
+    conditionMode: 'each_any_line',
+    conditions:    [],
+    ...o,
+  };
+}
+
+function ruleSet(id: number, conditions: Condition[] = []): RuleSet {
+  return { id, name: `set-${id}`, enabled: true, dataSourceId: 1, conditions };
+}
+
+const fixed    = (amount: number): Conclusion => ({ params: { kind: ConclusionType.Fixed, amount } });
+const modifier = (operation: 'multiply' | 'add' | 'subtract', value: number): Conclusion =>
+  ({ params: { kind: ConclusionType.Modifier, operation, value } });
+const alwaysTrue = cond(ConditionType.FieldExists, { field: 'id' });
+
+// ── producing rules ─────────────────────────────────────────────────────────
+
+describe('producing rules', () => {
+  test('highest-priority matching rule wins, lower-priority skipped (first-match)', () => {
+    const rules = [
+      rule({ id: 11, ruleSetId: 1, priority: 1, conditions: [alwaysTrue], conclusion: fixed(50) }),
+      rule({ id: 10, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(100) }),
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules);
+    expect(out.amount).toBe(100);
+    expect(out.rules.map(r => r.ruleId)).toEqual([10]);
+  });
+
+  test('formula conclusion computes against the matching line', () => {
+    const r = rule({
+      id: 10, ruleSetId: 1,
+      conditions: [cond(ConditionType.FieldGte, { field: 'lines.power_kwc', value: 3 })],
+      conclusion: { params: { kind: ConclusionType.Formula, base: { kind: 'field', field: 'lines.total_ht' }, multipliers: [{ kind: 'fixed', amount: 0.1 }], additions: [] } },
+    });
+    const record: RuleRecord = { id: 1, lines: [{ power_kwc: 6, total_ht: 9991.67 }] };
+    const [out] = engine.calculate([record], [ruleSet(1)], [r]);
+    expect(out.amount).toBeCloseTo(999.167, 3);
+  });
+
+  test('record earning nothing is excluded', () => {
+    const r = rule({ id: 10, ruleSetId: 1, conditions: [cond(ConditionType.FieldEq, { field: 'category', value: 'X' })], conclusion: fixed(100) });
+    expect(engine.calculate([{ id: 1, category: 'Y', lines: [] }], [ruleSet(1)], [r])).toHaveLength(0);
+  });
+
+  test('the matched record is returned as data (with its lines)', () => {
+    const r = rule({ id: 10, ruleSetId: 1, conditions: [alwaysTrue], conclusion: fixed(5) });
+    const record: RuleRecord = { id: 1, name: 'X', lines: [{ a: 1 }] };
+    const [out] = engine.calculate([record], [ruleSet(1)], [r]);
+    expect(out.data).toEqual(record);
+  });
+});
+
+// ── modifiers ────────────────────────────────────────────────────────────────
+
+describe('modifiers', () => {
+  test('apply after the producing rule and are recorded with op/value and net delta', () => {
+    const rules = [
+      rule({ id: 10, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(100) }),
+      rule({ id: 20, ruleSetId: 1, conditions: [alwaysTrue], conclusion: modifier('multiply', 1.5) }),
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules);
+    expect(out.amount).toBe(150);
+    expect(out.rules).toEqual([
+      { ruleId: 10, ruleName: 'rule-10', amount: 100 },
+      { ruleId: 20, ruleName: 'rule-20', amount: 50, op: 'multiply', value: 1.5 },
+    ]);
+  });
+
+  test('amount clamps at 0 and deltas sum to the total', () => {
+    const rules = [
+      rule({ id: 10, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(100) }),
+      rule({ id: 21, ruleSetId: 1, priority: 4, conditions: [alwaysTrue], conclusion: modifier('subtract', 300) }),
+      rule({ id: 22, ruleSetId: 1, priority: 3, conditions: [alwaysTrue], conclusion: modifier('add', 50) }),
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules);
+    expect(out.amount).toBe(50);
+    expect(out.rules.map(r => r.amount)).toEqual([100, -100, 50]);
+  });
+
+  test('modifiers do not apply when the set produced nothing', () => {
+    const rules = [rule({ id: 20, ruleSetId: 1, conditions: [alwaysTrue], conclusion: modifier('add', 99) })];
+    expect(engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules)).toHaveLength(0);
+  });
+});
+
+// ── condition matching ───────────────────────────────────────────────────────
+
+describe('rule set gate', () => {
+  test('a failing set condition stops all its rules', () => {
+    const set = ruleSet(1, [cond(ConditionType.FieldEq, { field: 'category', value: 'PV' })]);
+    const r   = rule({ id: 10, ruleSetId: 1, conditions: [alwaysTrue], conclusion: fixed(100) });
+    expect(engine.calculate([{ id: 1, category: 'PAC', lines: [] }], [set], [r])).toHaveLength(0);
+  });
+});
+
+// ── multiple rule sets ────────────────────────────────────────────────────────
+
+describe('rule sets sum independently', () => {
+  test('amounts from different sets add up, each with its own modifiers (ITE core + crépi)', () => {
+    const rules = [
+      // set 1: produces 100, then halved by its own modifier → 50
+      rule({ id: 1, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(100) }),
+      rule({ id: 2, ruleSetId: 1, priority: 1, conditions: [alwaysTrue], conclusion: modifier('multiply', 0.5) }),
+      // set 2: produces 30, untouched by set 1's modifier
+      rule({ id: 3, ruleSetId: 2, conditions: [alwaysTrue], conclusion: fixed(30) }),
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1), ruleSet(2)], rules);
+    expect(out.amount).toBe(80); // 50 + 30
+    expect(out.rules.map(r => r.ruleId)).toEqual([1, 2, 3]);
+  });
+});
+
+describe('line targeting', () => {
+  const record: RuleRecord = { id: 1, lines: [{ brand: 'A', price: 100 }, { brand: 'B', price: -600 }] };
+  const conds = [
+    cond(ConditionType.FieldEq,  { field: 'lines.brand', value: 'A' }),
+    cond(ConditionType.FieldLte, { field: 'lines.price', value: -500 }),
+  ];
+
+  test('all_same_line requires both conditions on the SAME line (no match across lines)', () => {
+    const r = rule({ id: 10, ruleSetId: 1, conditionMode: 'all_same_line', conditions: conds, conclusion: fixed(10) });
+    expect(engine.calculate([record], [ruleSet(1)], [r])).toHaveLength(0);
+  });
+
+  test('each_any_line lets conditions match different lines', () => {
+    const r = rule({ id: 10, ruleSetId: 1, conditionMode: 'each_any_line', conditions: conds, conclusion: fixed(10) });
+    const [out] = engine.calculate([record], [ruleSet(1)], [r]);
+    expect(out.amount).toBe(10);
+  });
+});
+
+// ── formula with a range term (grid × field) ──────────────────────────────────
+
+describe('formula range term', () => {
+  test('multiplies a field by a bracket lookup (ITE: surface × grid(price/m²))', () => {
+    const r = rule({
+      id: 10, ruleSetId: 1, conditions: [alwaysTrue],
+      conclusion: { params: {
+        kind: ConclusionType.Formula,
+        base: { kind: 'field', field: 'surface' },
+        multipliers: [{ kind: 'range', field: 'price_m2', brackets: [
+          { min: 0,   max: 160, amount: 1 },
+          { min: 160, max: 165, amount: 4.1667 },
+          { min: 165, max: 170, amount: 6 },
+        ] }],
+        additions: [],
+      } },
+    });
+    // 167 €/m² → bracket [165,170) → 6 ; × surface 100 = 600
+    const [out] = engine.calculate([{ id: 1, surface: 100, price_m2: 167, lines: [] }], [ruleSet(1)], [r]);
+    expect(out.amount).toBe(600);
+  });
+});

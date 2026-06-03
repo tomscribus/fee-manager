@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/index.ts",
+    "src/infrastructure/db/client.ts",
+    "src/application/ocr-service.ts"
+  ]
+}

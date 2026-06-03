@@ -5,6 +5,6 @@ export default defineConfig({
   out: './drizzle',
   dialect: 'sqlite',
   dbCredentials: {
-    url: process.env.DB_PATH ?? 'file:./rule-engine.db',
+    url: process.env.DB_PATH ?? './rule-engine.db',
   },
 });

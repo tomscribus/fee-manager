@@ -1,26 +1,16 @@
 import { Hono } from 'hono';
-
-export function commerciauxRouter() {
+import type { CrmClient } from '../infrastructure/crm-client';
+export function commerciauxRouter(crm: CrmClient) {
   const router = new Hono();
 
   router.get('/', async (c) => {
-    const crmBase  = process.env.CRM_BASE_URL  ?? '';
-    const crmToken = process.env.CRM_API_TOKEN ?? '';
-    if (!crmBase) return c.json({ error: 'CRM_BASE_URL non configuré' }, 503);
-
-    const url = `${crmBase}/ref/crmusers`;
-
-    let res: Response;
+    if (!crm.baseUrl) return c.json({ error: 'CRM_BASE_URL non configuré' }, 503);
     try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${crmToken}` },
-      });
+      return c.json(await crm.get('/ref/crmusers'), 200);
     } catch (err) {
-      return c.json({ error: `CRM inaccessible : ${(err as Error).message}` }, 502);
+      const msg = (err as Error).message;
+      return c.json({ error: msg.includes('HTTP') ? `CRM → ${msg.split('→ ')[1]}` : `CRM inaccessible : ${msg}` }, 502);
     }
-
-    if (!res.ok) return c.json({ error: `CRM → HTTP ${res.status}` }, 502);
-    return c.json(await res.json(), 200);
   });
 
   return router;

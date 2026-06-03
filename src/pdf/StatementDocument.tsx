@@ -7,6 +7,7 @@ export type PdfLineItem = {
   contactName: string;
   label:       string;
   quoteRef:    string;
+  quoteDate:   string | null;
   amountHt:    number;
 };
 
@@ -37,7 +38,9 @@ const COL = {
 };
 
 function fmtEur(n: number) {
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(n);
+  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' })
+    .format(n)
+    .replace(/ | /g, ' ');
 }
 
 const s = StyleSheet.create({
@@ -108,7 +111,7 @@ export function StatementDocument({ data }: { data: StatementPdfData }) {
             <Text style={s.agencyMeta}>{data.commercialName}</Text>
           </View>
           <View>
-            <Text style={s.noteTitle}>NOTE DE COMMISSION</Text>
+            <Text style={s.noteTitle}>APPEL À FACTURE</Text>
             <Text style={s.noteMetaBold}>N° {data.statementNumber}</Text>
             <Text style={s.noteMeta}>Date : {data.date}</Text>
             <Text style={s.noteMeta}>Période : {data.period}</Text>
