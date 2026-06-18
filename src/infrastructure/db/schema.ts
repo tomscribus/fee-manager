@@ -120,10 +120,17 @@ export const commissionStatements = sqliteTable("commission_statements", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   commercialId: integer("commercial_id").notNull(),
   commercialName: text("commercial_name").notNull(),
+  // generated : généré par l'admin, en relecture, INVISIBLE du commercial
+  // validated : validé par l'admin → devient visible du commercial
+  // contested : refusé par le commercial (avec disputeComment) → renvoyable à validated par l'admin
+  // accepted  : accepté par le commercial (accord explicite)
+  // paid       : payé par l'admin (exige une facture)
   status: text("status")
-    .$type<"draft" | "submitted" | "validated" | "paid">()
+    .$type<"generated" | "validated" | "contested" | "accepted" | "paid">()
     .notNull()
-    .default("draft"),
+    .default("generated"),
+  // Motif de refus saisi par le commercial (posé en contested, effacé à la revalidation).
+  disputeComment: text("dispute_comment"),
   invoicePath: text("invoice_path"),
   total: real("total").notNull().default(0),
   createdAt: text("created_at")
@@ -151,12 +158,18 @@ export const feeItems = sqliteTable("fee_items", {
   label: text("label").notNull(),
   dealProjectId: integer("deal_project_id"),
   dealName: text("deal_name"),
+  // amount = montant effectif (peut être ajusté par l'admin) ; computedAmount =
+  // montant d'origine calculé par le moteur ; adjustmentComment = justification
+  // de l'ajustement admin (null si non ajusté).
   amount: real("amount").notNull(),
+  computedAmount: real("computed_amount"),
+  adjustmentComment: text("adjustment_comment"),
   rulesDetail: text("rules_detail", { mode: "json" }).$type<
     RulesDetailEntry[]
   >(),
   quoteRef: text("quote_ref"),
   quoteDate: text("quote_date"),
+  installDate: text("install_date"),
   contactId: integer("contact_id"),
   contactName: text("contact_name"),
   categories: text("categories", { mode: "json" }).$type<string[]>(),

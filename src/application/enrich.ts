@@ -1,6 +1,17 @@
 import type { FeeItem } from '../infrastructure/db/statement-repository';
-import type { PdfLineItem } from './StatementDocument';
 import type { CrmClient } from '../infrastructure/crm-client';
+
+// Une ligne enrichie du nom de contact (résolu en live via le CRM) — utilisée
+// par les routes /enrich (vues admin & commercial).
+export type EnrichedLine = {
+  index:       number;
+  contactId:   number | null;
+  contactName: string;
+  label:       string;
+  quoteRef:    string;
+  quoteDate:   string | null;
+  amountHt:    number;
+};
 
 type ContactDto = { first_name?: string; last_name?: string; user_name?: string };
 type ContactResponse = { contact?: ContactDto; data?: ContactDto } & ContactDto;
@@ -14,7 +25,7 @@ async function fetchContactName(crm: CrmClient, id: number): Promise<string> {
   return [first, last].filter(Boolean).join(' ') || ct.user_name || '';
 }
 
-export async function enrichItems(crm: CrmClient, items: FeeItem[]): Promise<PdfLineItem[]> {
+export async function enrichItems(crm: CrmClient, items: FeeItem[]): Promise<EnrichedLine[]> {
   // Fetch contact names only for items that have a contactId but no stored contactName
   const missingContactIds = [...new Set(
     items

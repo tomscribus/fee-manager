@@ -1,4 +1,4 @@
-import type { StatementRepository, StatementWithItems, FeeItemInput } from '../infrastructure/db/statement-repository';
+import type { StatementRepository, StatementWithItems, FeeItemInput, StatementStatus } from '../infrastructure/db/statement-repository';
 import type { DataSourceRepository } from '../infrastructure/db/data-source-repository';
 import type { CommissionEngine } from './commission-engine';
 import type { Identity } from '../middleware/auth';
@@ -16,27 +16,31 @@ export class StatementService {
     private readonly engine:         CommissionEngine,
   ) {}
 
-  // Picks the data source whose roleFilter serves this role, and derives the CRM
-  // feed entity id from the authenticated identity's claims (never a free param).
-  private async resolveFeed(role: string, claims: Record<string, unknown>): Promise<{ url: string; dataSourceId: number } | null> {
+  // Feed unifié : UNE seule datasource (pivot `crmuser_id`). Le CRM résout la
+  // population — interne / propriétaire d'agence (toutes ses zones) / membre
+  // (vide) — et tague chaque devis `feed_scope`. Les rule_sets se sélectionnent
+  // ensuite via une condition sur `feed_scope`. Plus de rôle ni de feed séparé.
+  private async resolveFeed(crmuserId: number): Promise<{ url: string; dataSourceId: number } | null> {
+    // Jamais interroger le CRM avec un id 0/invalide (le filtre serait ignoré et
+    // pourrait renvoyer les devis de tout le monde).
+    if (!Number.isInteger(crmuserId) || crmuserId <= 0) return null;
     const sources = await this.dataSourceRepo.findAll();
-    const source  = sources.find(s => s.roleFilters.some(f => f.role === role));
+    const source  = sources.find(s => s.roleFilters.some(f => f.urlParam === 'crmuser_id')) ?? sources[0];
     if (!source) return null;
-    const filter   = source.roleFilters.find(f => f.role === role)!;
-    const entityId = Number(claims[filter.jwtClaim] ?? 0);
-    // Never query the CRM with a 0/invalid id (the `?created_by=`/`?affiliate_id=`
-    // filter would be dropped and could return everyone's estimates).
-    if (!Number.isInteger(entityId) || entityId <= 0) return null;
+    const param = source.roleFilters.find(f => f.urlParam === 'crmuser_id')?.urlParam ?? 'crmuser_id';
     const url = new URL(source.url);
-    url.searchParams.set(filter.urlParam, String(entityId));
+    url.searchParams.set(param, String(crmuserId));
     url.searchParams.set('per_page', '200');
     return { url: url.toString(), dataSourceId: source.id };
   }
 
-  private async computeLiveItems(userId: number, role: string, claims: Record<string, unknown>): Promise<FeeItemInput[]> {
+  private async computeLiveItems(
+    crmuserId: number,
+    excludeStatuses?: StatementStatus[],
+  ): Promise<FeeItemInput[]> {
     const [accountedIds, feed] = await Promise.all([
-      this.statementRepo.getAccountedProjectIds(userId),
-      this.resolveFeed(role, claims),
+      this.statementRepo.getAccountedProjectIds(crmuserId, excludeStatuses),
+      this.resolveFeed(crmuserId),
     ]);
     if (!feed) return [];
     const items = await this.engine.run(feed.url, feed.dataSourceId);
@@ -53,54 +57,92 @@ export class StatementService {
           label:         estimateName || `Devis #${estimateId}`,
           dealProjectId: estimateId,
           dealName:      estimateName,
-          amount:        item.amount,
-          rulesDetail:   item.rules,
+          amount:         item.amount,
+          computedAmount: item.amount,
+          rulesDetail:    item.rules,
           quoteRef:      (item.data['quote_ref'] as string | undefined) ?? undefined,
           quoteDate:     cleanDate(item.data['quote_date']),
+          installDate:   cleanDate(item.data['installation_date']),
           contactId:     (item.data['contact_id'] as number | undefined) ?? undefined,
           categories:    item.categories,
         };
       });
   }
 
-  async currentStatement(identity: Identity): Promise<StatementWithItems> {
-    const existing = await this.statementRepo.findActiveDraft(identity.id);
-    // A submitted statement is frozen: return its stored snapshot, not a live
-    // recompute (its projects are now accounted, so a live recompute would drop
-    // them and the displayed statement would diverge from what was submitted).
-    if (existing && existing.status === 'submitted') return existing;
-
-    const header   = existing ?? await this.statementRepo.createHeader(identity.id, identity.name);
-    const liveInputs = await this.computeLiveItems(identity.id, identity.role, identity.claims);
-    const total = liveInputs.reduce((s, i) => s + i.amount, 0);
-    const items = liveInputs.map((item, idx) => ({
-      id:            -(idx + 1),
-      statementId:   header.id,
-      type:          item.type,
-      label:         item.label,
-      dealProjectId: item.dealProjectId ?? null,
-      dealName:      item.dealName ?? null,
-      amount:        item.amount,
-      rulesDetail:   item.rulesDetail ?? null,
-      quoteRef:      item.quoteRef ?? null,
-      quoteDate:     item.quoteDate ?? null,
-      contactId:     item.contactId ?? null,
-      contactName:   item.contactName ?? null,
-      categories:    item.categories ?? null,
-      createdAt:     header.createdAt,
-    }));
-    return { ...header, total, items };
+  // What the commercial/affilié is allowed to SEE: their validated or accepted
+  // statement (or null). No live computation — generated statements are
+  // admin-only and stay invisible until the admin validates them.
+  async visibleStatement(identity: Identity): Promise<StatementWithItems | null> {
+    return this.statementRepo.findVisibleForCommercial(identity.id);
   }
 
-  async submitStatement(statementId: number, identity: Identity): Promise<StatementWithItems> {
-    const liveItems = await this.computeLiveItems(identity.id, identity.role, identity.claims);
-    return this.statementRepo.submit(statementId, liveItems);
+  // Admin génère le relevé d'une personne à partir du feed unifié (clé =
+  // crmuser_id). Le CRM décide de la population : un membre d'agence renvoie un
+  // feed vide → pas de relevé (couvert par l'agence). Les devis déjà sur un relevé
+  // validé / refusé / accepté / payé sont exclus (jamais deux fois).
+  //
+  // GÉNÉRER FIGE LE RELEVÉ. Un relevé « à valider » est le plan de travail de
+  // l'admin (lignes ajustées, commentaires, vérification en cours) : générer ne
+  // doit JAMAIS le modifier — sinon l'admin validerait autre chose que ce qu'il a
+  // relu. Donc si un relevé `generated` existe déjà, on le renvoie tel quel (no-op,
+  // sûr au re-clic comme au cron). Les nouvelles commissions apparues entre-temps
+  // seront captées au CYCLE SUIVANT : une fois ce relevé validé/accepté, ses devis
+  // deviennent « comptés » et une prochaine génération en crée un nouveau ne
+  // contenant que les devis non encore couverts.
+  //
+  // Pour repartir d'un calcul neuf, l'admin supprime explicitement le relevé en
+  // cours puis régénère (action volontaire, jamais accidentelle).
+  async generateForPerson(crmuserId: number, name: string): Promise<StatementWithItems | null> {
+    const existing = await this.statementRepo.findGeneratedForCommercial(crmuserId);
+    if (existing) return existing;
+
+    const liveItems = await this.computeLiveItems(crmuserId);
+    // Pas de commission → pas de relevé (évite les relevés vides en masse).
+    if (liveItems.length === 0) return null;
+    return this.statementRepo.create(crmuserId, name, liveItems);
   }
 
-  async createForCommercial(commercialId: number, commercialName: string): Promise<StatementWithItems> {
-    const syntheticClaims = { crmuser_id: commercialId };
-    const liveItems = await this.computeLiveItems(commercialId, 'commercial', syntheticClaims);
-    return this.statementRepo.create(commercialId, commercialName, liveItems);
+  // Génère un LOT de relevés côté serveur, avec concurrence interne (le crm-client
+  // a son propre sémaphore qui borne les appels CRM). Évite au navigateur d'envoyer
+  // ~99 requêtes : il en envoie quelques-unes (chunks) et le worker fait le travail.
+  async generateBatch(
+    targets: { crmuserId: number; name: string }[],
+    concurrency = 8,
+  ): Promise<{ created: number; skipped: number; failed: number }> {
+    const tally = { created: 0, skipped: 0, failed: 0 };
+    let i = 0;
+    const worker = async () => {
+      while (i < targets.length) {
+        const t = targets[i++];
+        try {
+          const st = await this.generateForPerson(t.crmuserId, t.name);
+          tally[st ? 'created' : 'skipped']++;
+        } catch {
+          tally.failed++;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    return tally;
+  }
+
+  // Admin overrides a fee line amount with a justification (the route restricts
+  // this to generated statements). The original engine value is preserved.
+  editFeeItem(itemId: number, amount: number, comment: string) {
+    return this.statementRepo.editFeeItem(itemId, amount, comment);
+  }
+
+  // ── Commissions ledger (admin) ───────────────────────────────────────────────
+
+  // Pending commissions for a person = live items NOT yet on any statement
+  // (excludes every status, generated included). The "en attente" of the ledger.
+  pendingCommissions(crmuserId: number): Promise<FeeItemInput[]> {
+    return this.computeLiveItems(crmuserId, ['generated', 'validated', 'accepted', 'paid']);
+  }
+
+  // Persisted commission lines across statements (with their state), filterable.
+  ledger(filters: { commercialId?: number; from?: string; to?: string }) {
+    return this.statementRepo.ledgerItems(filters);
   }
 
   findAll()                                     { return this.statementRepo.findAll(); }
@@ -109,6 +151,7 @@ export class StatementService {
   updateStatus(id: number, status: Parameters<StatementRepository['updateStatus']>[1]) {
     return this.statementRepo.updateStatus(id, status);
   }
+  refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
   updateInvoicePath(id: number, path: string)   { return this.statementRepo.updateInvoicePath(id, path); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
   deleteFeeItem(sid: number, iid: number)       { return this.statementRepo.deleteFeeItem(sid, iid); }

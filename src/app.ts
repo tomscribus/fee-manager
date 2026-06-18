@@ -13,6 +13,7 @@ import { IntrospectionService } from './application/introspection-service';
 import type { CrmClient } from './infrastructure/crm-client';
 import { rulesRouter } from './routes/rules';
 import { ruleSetsRouter } from './routes/rule-sets';
+import { commissionsRouter } from './routes/commissions';
 import { commerciauxRouter } from './routes/commerciaux';
 import { statementsRouter, type InvoiceBackend } from './routes/statements';
 import { dataSourcesRouter } from './routes/datasources';
@@ -65,6 +66,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   app.route('/api/rule-sets',    ruleSetsRouter(ruleSetRepo));
   app.route('/api/commerciaux',  commerciauxRouter(crm));
   app.route('/api/statements',   statementsRouter(statementSvc, crm, invoiceBackend));
+  app.route('/api/commissions',  commissionsRouter(statementSvc));
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
   app.route('/api/audit',        auditRouter(auditRepo));
 

@@ -1,9 +1,8 @@
-import { eq, inArray, and, sql, type SQL } from 'drizzle-orm';
+import { eq, inArray, and, gte, lte, desc, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './client';
-import { runAtomic } from './atomic';
 import { commissionStatements, feeItems, type RulesDetailEntry } from './schema';
 
-export type StatementStatus = 'draft' | 'submitted' | 'validated' | 'paid';
+export type StatementStatus = 'generated' | 'validated' | 'contested' | 'accepted' | 'paid';
 
 export type FeeItemInput = {
   type: 'rule_commission' | 'manual';
@@ -11,9 +10,11 @@ export type FeeItemInput = {
   dealProjectId?: number;
   dealName?: string;
   amount: number;
+  computedAmount?: number;   // montant moteur d'origine (défaut = amount)
   rulesDetail?: RulesDetailEntry[];
   quoteRef?: string;
   quoteDate?: string;
+  installDate?: string;
   contactId?: number;
   contactName?: string;
   categories?: string[];
@@ -24,6 +25,14 @@ export type FeeItem   = typeof feeItems.$inferSelect;
 
 export type StatementWithItems = Statement & { items: FeeItem[] };
 export type StatementSummary  = Statement & { items: FeeItem[]; itemCount: number; categories: string[] };
+
+// A persisted commission line in the ledger: the fee item + its statement's
+// status and owner.
+export type LedgerRow = FeeItem & {
+  statementStatus: StatementStatus;
+  commercialId:    number;
+  commercialName:  string;
+};
 
 // leftJoin yields one row per (statement, item); the item is null when a
 // statement has none. Keep the non-null items.
@@ -57,6 +66,7 @@ export class StatementRepository {
           commercialId:   commissionStatements.commercialId,
           commercialName: commissionStatements.commercialName,
           status:         commissionStatements.status,
+          disputeComment: commissionStatements.disputeComment,
           invoicePath:    commissionStatements.invoicePath,
           total:          commissionStatements.total,
           createdAt:      commissionStatements.createdAt,
@@ -83,10 +93,21 @@ export class StatementRepository {
     return this.loadOneWithItems(eq(commissionStatements.id, id));
   }
 
-  async findActiveDraft(commercialId: number): Promise<StatementWithItems | null> {
+  // The statement currently VISIBLE to the commercial: validated, contested or
+  // accepted (generated are admin-only/hidden; paid ones are history). At most
+  // one at a time.
+  async findVisibleForCommercial(commercialId: number): Promise<StatementWithItems | null> {
     return this.loadOneWithItems(and(
       eq(commissionStatements.commercialId, commercialId),
-      inArray(commissionStatements.status, ['draft', 'submitted']),
+      inArray(commissionStatements.status, ['validated', 'contested', 'accepted']),
+    )!);
+  }
+
+  // The commercial's current GENERATED statement (admin work-in-progress), if any.
+  async findGeneratedForCommercial(commercialId: number): Promise<StatementWithItems | null> {
+    return this.loadOneWithItems(and(
+      eq(commissionStatements.commercialId, commercialId),
+      eq(commissionStatements.status, 'generated'),
     )!);
   }
 
@@ -110,34 +131,65 @@ export class StatementRepository {
     return row;
   }
 
-  async submit(statementId: number, items: FeeItemInput[]): Promise<StatementWithItems> {
-    const total = items.reduce((s, i) => s + i.amount, 0);
-
-    // Replace items and flip status atomically: a partial failure must not leave
-    // a half-written / wrongly-totalled statement.
-    await runAtomic(this.db, (tx) => [
-      tx.delete(feeItems).where(eq(feeItems.statementId, statementId)),
-      ...this.feeItemInsertStatements(tx, statementId, items),
-      tx.update(commissionStatements)
-        .set({ total, status: 'submitted' as StatementStatus })
-        .where(eq(commissionStatements.id, statementId)),
-    ]);
-
-    return (await this.findById(statementId))!;
+  // Admin edits a fee line on a GENERATED statement: overrides the amount and records the
+  // justification, keeping the original engine value (set on creation) intact.
+  async editFeeItem(itemId: number, amount: number, comment: string): Promise<FeeItem | null> {
+    const [item] = await this.db
+      .update(feeItems)
+      .set({ amount, adjustmentComment: comment })
+      .where(eq(feeItems.id, itemId))
+      .returning();
+    if (!item) return null;
+    await this.recalcTotal(item.statementId);
+    return item;
   }
 
-  // Projects already claimed on a non-draft statement (submitted/validated/paid)
-  // — excluded from the live draft so a deal is never put on two statements.
-  async getAccountedProjectIds(commercialId: number): Promise<Set<number>> {
+  // Projects already on the commercial's statements in the given statuses. For
+  // (re)generation we exclude validated/contested/accepted/paid (a deal locked on a
+  // validated/refused/accepted/paid statement must not be re-pulled; the generated
+  // one is merged into, not replaced); for the ledger's "pending" we exclude every
+  // status (a deal already on ANY statement isn't pending).
+  async getAccountedProjectIds(
+    commercialId: number,
+    statuses: StatementStatus[] = ['validated', 'contested', 'accepted', 'paid'],
+  ): Promise<Set<number>> {
     const rows = await this.db
       .select({ dealProjectId: feeItems.dealProjectId })
       .from(feeItems)
       .innerJoin(commissionStatements, eq(feeItems.statementId, commissionStatements.id))
       .where(and(
         eq(commissionStatements.commercialId, commercialId),
-        inArray(commissionStatements.status, ['submitted', 'validated', 'paid']),
+        inArray(commissionStatements.status, statuses),
       ));
     return new Set(rows.map(r => r.dealProjectId).filter((id): id is number => id !== null));
+  }
+
+  // Persisted commission lines across statements (the ledger), with each line's
+  // statement status + owner. Filterable by user and quote-date range.
+  async ledgerItems(filters: { commercialId?: number; from?: string; to?: string }): Promise<LedgerRow[]> {
+    const conds: SQL[] = [];
+    if (filters.commercialId != null) conds.push(eq(commissionStatements.commercialId, filters.commercialId));
+    if (filters.from) conds.push(gte(feeItems.quoteDate, filters.from));
+    if (filters.to)   conds.push(lte(feeItems.quoteDate, filters.to));
+
+    const rows = await this.db
+      .select({
+        item:           feeItems,
+        statementStatus: commissionStatements.status,
+        commercialId:   commissionStatements.commercialId,
+        commercialName: commissionStatements.commercialName,
+      })
+      .from(feeItems)
+      .innerJoin(commissionStatements, eq(feeItems.statementId, commissionStatements.id))
+      .where(conds.length ? and(...conds) : undefined)
+      .orderBy(desc(feeItems.quoteDate));
+
+    return rows.map(r => ({
+      ...r.item,
+      statementStatus: r.statementStatus,
+      commercialId:    r.commercialId,
+      commercialName:  r.commercialName,
+    }));
   }
 
   async create(
@@ -149,7 +201,7 @@ export class StatementRepository {
 
     const [statement] = await this.db
       .insert(commissionStatements)
-      .values({ commercialId, commercialName, total })
+      .values({ commercialId, commercialName, total, status: 'generated' })
       .returning();
 
     let createdItems: FeeItem[] = [];
@@ -161,9 +213,21 @@ export class StatementRepository {
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {
+    // Revalider (contested → validated) résout le litige : on efface le motif.
+    const fields = status === 'validated' ? { status, disputeComment: null } : { status };
     const [row] = await this.db
       .update(commissionStatements)
-      .set({ status })
+      .set(fields)
+      .where(eq(commissionStatements.id, id))
+      .returning();
+    return row ?? null;
+  }
+
+  // Commercial refuses their validated statement with a reason → contested.
+  async refuse(id: number, comment: string): Promise<Statement | null> {
+    const [row] = await this.db
+      .update(commissionStatements)
+      .set({ status: 'contested', disputeComment: comment })
       .where(eq(commissionStatements.id, id))
       .returning();
     return row ?? null;
@@ -193,8 +257,8 @@ export class StatementRepository {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
-  // D1 caps SQL variables at 100 per statement; toRow produces 12 columns → max 8 rows per INSERT.
-  private static readonly CHUNK_SIZE = Math.floor(100 / 12);
+  // D1 caps SQL variables at 100 per statement; toRow produces 15 columns → max 6 rows per INSERT.
+  private static readonly CHUNK_SIZE = Math.floor(100 / 15);
 
   private async insertFeeItemsChunked(db: Db, statementId: number, items: FeeItemInput[]): Promise<FeeItem[]> {
     const rows   = items.map(i => this.toRow(statementId, i));
@@ -206,30 +270,23 @@ export class StatementRepository {
     return result;
   }
 
-  // Build-only variant (no await) for inclusion in an atomic batch/transaction.
-  private feeItemInsertStatements(db: Db, statementId: number, items: FeeItemInput[]): unknown[] {
-    const rows = items.map(i => this.toRow(statementId, i));
-    const statements: unknown[] = [];
-    for (let i = 0; i < rows.length; i += StatementRepository.CHUNK_SIZE) {
-      statements.push(db.insert(feeItems).values(rows.slice(i, i + StatementRepository.CHUNK_SIZE)));
-    }
-    return statements;
-  }
-
   private toRow(statementId: number, i: FeeItemInput) {
     return {
       statementId,
-      type:          i.type,
-      label:         i.label,
-      dealProjectId: i.dealProjectId ?? null,
-      dealName:      i.dealName ?? null,
-      amount:        i.amount,
-      rulesDetail:   i.rulesDetail ?? null,
-      quoteRef:      i.quoteRef ?? null,
-      quoteDate:     i.quoteDate ?? null,
-      contactId:     i.contactId ?? null,
-      contactName:   i.contactName ?? null,
-      categories:    i.categories ?? null,
+      type:              i.type,
+      label:             i.label,
+      dealProjectId:     i.dealProjectId ?? null,
+      dealName:          i.dealName ?? null,
+      amount:            i.amount,
+      computedAmount:    i.computedAmount ?? i.amount,
+      adjustmentComment: null,
+      rulesDetail:       i.rulesDetail ?? null,
+      quoteRef:          i.quoteRef ?? null,
+      quoteDate:         i.quoteDate ?? null,
+      installDate:       i.installDate ?? null,
+      contactId:         i.contactId ?? null,
+      contactName:       i.contactName ?? null,
+      categories:        i.categories ?? null,
     };
   }
 

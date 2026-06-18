@@ -17,6 +17,9 @@ database_name = "fee-manager"
 database_id = "5c39f1f8-708a-48cc-84b6-efbb69073a53"
 migrations_dir = "./drizzle"
 
-# [[r2_buckets]]
-# binding = "BUCKET"
-# bucket_name = "fee-manager-invoices"
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "fee-manager-invoices"
+
+[ai]
+binding = "AI"

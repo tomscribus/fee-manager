@@ -6,27 +6,36 @@ import { CrmClient } from './infrastructure/crm-client';
 import { buildApp } from './app';
 import type { InvoiceBackend } from './routes/statements';
 import type { Bindings } from './middleware/auth';
+import { analyzeText, extractionFailed } from './application/ocr-core';
 
-// Invoice backend: R2 for storage, OCR stubbed (no CLI tools in Workers).
-// The R2 binding may be absent (it is currently disabled in wrangler.toml), so
-// fail with a clear message instead of a TypeError on `bucket.put`.
-function makeInvoiceBackend(bucket: R2Bucket | undefined): InvoiceBackend {
+// Invoice backend in the Worker: R2 for storage, text extraction via Workers AI
+// `toMarkdown` (Workers can't spawn pdftotext/tesseract). The R2 binding may be
+// absent, so fail with a clear message instead of a TypeError on `bucket.put`.
+function makeInvoiceBackend(bucket: R2Bucket | undefined, ai: Ai | undefined): InvoiceBackend {
   return {
     async store(id, file) {
       if (!bucket) throw new HTTPException(503, { message: 'Stockage des factures indisponible (R2 non configuré)' });
       const ext = file.name.split('.').pop() ?? 'bin';
       const key = `invoices/statement-${id}-${Date.now()}.${ext}`;
-      await bucket.put(key, file.stream());
+      // Conserve le type MIME pour que `toMarkdown` détecte bien le PDF.
+      await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/pdf' } });
       return key;
     },
-    async analyze(_key, statementTotal) {
-      return {
-        success: true,
-        match: true,
-        invoiceTotals: { totalHt: null, tva: null, totalTtc: null },
-        statementTotal,
-        discrepancies: [],
-      };
+    async analyze(key, statementTotal) {
+      if (!bucket || !ai) return extractionFailed(statementTotal, 'OCR indisponible (R2 ou Workers AI non configuré)');
+      try {
+        const obj = await bucket.get(key);
+        if (!obj) return extractionFailed(statementTotal, 'Fichier introuvable dans le stockage');
+        const blob = await obj.blob();
+        // Markdown Conversion (Workers AI) : PDF/image → texte markdown (OCR inclus).
+        const [doc] = await ai.toMarkdown([{ name: key.split('/').pop() ?? 'invoice.pdf', blob }]);
+        if (!doc || !('data' in doc)) {
+          return extractionFailed(statementTotal, doc && 'error' in doc ? doc.error : 'Conversion du document échouée');
+        }
+        return analyzeText(doc.data, statementTotal);
+      } catch (e) {
+        return extractionFailed(statementTotal, (e as Error).message);
+      }
     },
   };
 }
@@ -46,7 +55,7 @@ function createApp(env: Bindings) {
   return buildApp({
     db,
     crm,
-    invoiceBackend: makeInvoiceBackend(env.BUCKET as R2Bucket | undefined),
+    invoiceBackend: makeInvoiceBackend(env.BUCKET as R2Bucket | undefined, env.AI as Ai | undefined),
     corsOrigins,
   });
 }

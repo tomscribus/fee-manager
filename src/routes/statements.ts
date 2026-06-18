@@ -5,8 +5,7 @@ import type { OcrResult } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
 import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
-import { renderStatementPdf } from '../pdf/statement-pdf';
-import { enrichItems } from '../pdf/enrich';
+import { enrichItems } from '../application/enrich';
 import type { HonoEnv } from '../middleware/auth';
 import type { CrmClient } from '../infrastructure/crm-client';
 
@@ -56,24 +55,26 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json(await fetchEstimateItems(crm, Number(c.req.param('estimateId'))), 200);
   });
 
-  // ── Current draft (non-admin only) ────────────────────────────────────────
+  // ── Current statement (non-admin only) ────────────────────────────────────
 
+  // The commercial/affilié only ever sees their VALIDATED/ACCEPTED statement
+  // (or null). Generated ones are admin-only and invisible until validated.
   router.get('/current', async (c) => {
-    return requireNonAdmin(c) ?? c.json(await service.currentStatement(c.get('identity')), 200);
+    return requireNonAdmin(c) ?? c.json(await service.visibleStatement(c.get('identity')), 200);
   });
 
   router.get('/current/enrich', async (c) => {
     const denied = requireNonAdmin(c);
     if (denied) return denied;
-    const statement = await service.currentStatement(c.get('identity'));
-    return c.json(await enrichItems(crm, statement.items), 200);
+    const statement = await service.visibleStatement(c.get('identity'));
+    return c.json(statement ? await enrichItems(crm, statement.items) : [], 200);
   });
 
   router.get('/current/estimate-items', async (c) => {
     const denied = requireNonAdmin(c);
     if (denied) return denied;
-    const statement = await service.currentStatement(c.get('identity'));
-    return c.json(await estimateItemsByProject(crm, statement), 200);
+    const statement = await service.visibleStatement(c.get('identity'));
+    return c.json(statement ? await estimateItemsByProject(crm, statement) : {}, 200);
   });
 
   // ── Statement list / create ───────────────────────────────────────────────
@@ -86,14 +87,47 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json(statements, 200);
   });
 
+  // Admin (re)génère le relevé d'une personne. Feed unifié clé sur crmuser_id :
+  // le CRM résout la population (interne / propriétaire d'agence / membre).
   router.post(
-    '/',
-    zValidator('json', z.object({ commercial_id: z.number(), commercial_name: z.string().min(1) })),
+    '/generate',
+    zValidator('json', z.object({
+      crmuser_id: z.number(),
+      name:       z.string().min(1),
+    })),
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
-      const { commercial_id, commercial_name } = c.req.valid('json');
-      return c.json(await service.createForCommercial(commercial_id, commercial_name), 201);
+      const { crmuser_id, name } = c.req.valid('json');
+      const st = await service.generateForPerson(crmuser_id, name);
+      // null = aucune commission → pas de relevé créé (skip).
+      return c.json(st, st ? 201 : 200);
+    },
+  );
+
+  // Crmusers candidats à un relevé (ont des devis installés) → « Générer tous »
+  // n'itère que sur eux au lieu des ~581.
+  router.get('/candidates', async (c) => {
+    const denied = requireAdmin(c);
+    if (denied) return denied;
+    const json = await crm.get<{ data?: number[] }>('/estimates/installed-crmusers');
+    return c.json({ data: json.data ?? [] }, 200);
+  });
+
+  // Génération par lot CÔTÉ SERVEUR : le navigateur envoie quelques chunks au lieu
+  // de ~99 requêtes ; le worker génère en interne (un seul sémaphore CRM borne le
+  // débit) → plus de rate-limit/500 en rafale.
+  router.post(
+    '/generate-all',
+    zValidator('json', z.object({
+      people: z.array(z.object({ crmuser_id: z.number(), name: z.string().min(1) })).min(1).max(200),
+    })),
+    async (c) => {
+      const denied = requireAdmin(c);
+      if (denied) return denied;
+      const { people } = c.req.valid('json');
+      const tally = await service.generateBatch(people.map(p => ({ crmuserId: p.crmuser_id, name: p.name })));
+      return c.json(tally, 200);
     },
   );
 
@@ -128,7 +162,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   router.patch(
     '/:id/status',
-    zValidator('json', z.object({ status: z.enum(['draft', 'submitted', 'validated', 'paid']) })),
+    zValidator('json', z.object({ status: z.enum(['generated', 'validated', 'accepted', 'paid']) })),
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
@@ -152,14 +186,36 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     },
   );
 
-  router.patch('/:id/submit', async (c) => {
+  // Commercial accepts their VALIDATED statement (explicit agreement → accepted).
+  router.patch('/:id/accept', async (c) => {
     const denied = requireNonAdmin(c);
     if (denied) return denied;
     const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
     if (loaded instanceof Response) return loaded;
-    if (loaded.status !== 'draft') return c.json({ error: 'Seul un brouillon peut être soumis' }, 400);
-    return c.json(await service.submitStatement(loaded.id, c.get('identity')), 200);
+    if (loaded.status !== 'validated')
+      return c.json({ error: 'Seul un relevé validé peut être accepté' }, 400);
+    // L'acceptation vaut accord de facturation : une facture conforme doit avoir
+    // été déposée au préalable (invoicePath n'est posé qu'après contrôle OCR).
+    if (!loaded.invoicePath)
+      return c.json({ error: 'Une facture conforme doit être déposée avant d\'accepter le relevé' }, 400);
+    return c.json(await service.updateStatus(loaded.id, 'accepted'), 200);
   });
+
+  // Commercial refuses their VALIDATED statement with a reason → contested.
+  // The admin can then address it and send it back to validated.
+  router.patch(
+    '/:id/refuse',
+    zValidator('json', z.object({ comment: z.string().min(1) })),
+    async (c) => {
+      const denied = requireNonAdmin(c);
+      if (denied) return denied;
+      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
+      if (loaded instanceof Response) return loaded;
+      if (loaded.status !== 'validated')
+        return c.json({ error: 'Seul un relevé validé peut être refusé' }, 400);
+      return c.json(await service.refuse(loaded.id, c.req.valid('json').comment), 200);
+    },
+  );
 
   // ── Fee items (admin only) ────────────────────────────────────────────────
 
@@ -175,25 +231,30 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     },
   );
 
+  // Admin overrides a fee line amount with a justification — generated only.
+  router.patch(
+    '/:id/fee-items/:itemId',
+    zValidator('json', z.object({ amount: z.number(), comment: z.string().min(1) })),
+    async (c) => {
+      const denied = requireAdmin(c);
+      if (denied) return denied;
+      const statement = await service.findById(Number(c.req.param('id')));
+      if (!statement) return c.json({ error: 'Not found' }, 404);
+      if (statement.status !== 'generated' && statement.status !== 'contested')
+        return c.json({ error: "Seules les lignes d'un relevé à valider ou contesté sont modifiables" }, 400);
+      const { amount, comment } = c.req.valid('json');
+      const item = await service.editFeeItem(Number(c.req.param('itemId')), amount, comment);
+      if (!item) return c.json({ error: 'Not found' }, 404);
+      return c.json(item, 200);
+    },
+  );
+
   router.delete('/:id/fee-items/:itemId', async (c) => {
     const denied = requireAdmin(c);
     if (denied) return denied;
     const deleted = await service.deleteFeeItem(Number(c.req.param('id')), Number(c.req.param('itemId')));
     if (!deleted) return c.json({ error: 'Not found' }, 404);
     return c.body(null, 204);
-  });
-
-  // ── PDF ───────────────────────────────────────────────────────────────────
-
-  router.get('/:id/pdf', async (c) => {
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
-
-    const buffer = await renderStatementPdf(crm, loaded);
-    return c.body(buffer as unknown as ReadableStream, 200, {
-      'Content-Type':        'application/pdf',
-      'Content-Disposition': `inline; filename="note-commission-${loaded.id}.pdf"`,
-    });
   });
 
   // ── Invoice upload (non-admin only) ──────────────────────────────────────
@@ -203,7 +264,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     if (denied) return denied;
     const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
     if (loaded instanceof Response) return loaded;
-    if (loaded.status !== 'validated')
+    if (loaded.status !== 'validated' && loaded.status !== 'accepted')
       return c.json({ error: "La facture ne peut être uploadée qu'après validation" }, 400);
 
     const formData = await c.req.formData();

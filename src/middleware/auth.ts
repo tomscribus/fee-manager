@@ -8,6 +8,7 @@ export type Identity = {
 export type Bindings = {
   DB:                        D1Database;
   BUCKET:                    R2Bucket;
+  AI:                        Ai;
   TEST_JWT?:                 string;
   COMMERCIAL_DEV_IDENTITY?:  string;
   CRM_BASE_URL:              string;
