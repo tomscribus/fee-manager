@@ -60,14 +60,17 @@ function createApp(env: Bindings) {
   });
 }
 
-// Build the app once per isolate (env is stable for the isolate's lifetime).
-// Rebuilding per request would also reset the CrmClient's Semaphore, making its
-// concurrency limit a no-op.
-let app: ReturnType<typeof createApp> | undefined;
-
+// Build the app PER REQUEST (not per isolate). The CrmClient holds a Semaphore
+// that queues promise resolvers; sharing it across concurrent requests makes one
+// request resolve a promise created in another request's I/O context, which the
+// Workers runtime forbids — the waiting request then hangs forever and the runtime
+// cancels it ("code had hung and would never generate a response" → 500). A fresh
+// app per request gives each request its own CrmClient/Semaphore, so concurrency is
+// still bounded WITHIN a request (the only scope that matters: enrich/generateBatch
+// fan-out) without any cross-request promise sharing. App construction is pure
+// in-memory object wiring (no I/O), so the per-request cost is negligible.
 export default {
   async fetch(request: Request, env: Bindings): Promise<Response> {
-    app ??= createApp(env);
-    return app.fetch(request, env as never);
+    return createApp(env).fetch(request, env as never);
   },
 } satisfies ExportedHandler<Bindings>;
