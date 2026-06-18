@@ -97,18 +97,35 @@ export class StatementRepository {
   // accepted (generated are admin-only/hidden; paid ones are history). At most
   // one at a time.
   async findVisibleForCommercial(commercialId: number): Promise<StatementWithItems | null> {
-    return this.loadOneWithItems(and(
-      eq(commissionStatements.commercialId, commercialId),
-      inArray(commissionStatements.status, ['validated', 'contested', 'accepted']),
-    )!);
+    // Au plus un relevé visible à la fois ; si plusieurs matchent (ex. un contested
+    // résiduel à côté d'un validated), on prend le plus récent de façon déterministe
+    // (un LIMIT sur la requête jointe tronquerait les lignes → on cible l'id d'abord).
+    const [head] = await this.db
+      .select({ id: commissionStatements.id })
+      .from(commissionStatements)
+      .where(and(
+        eq(commissionStatements.commercialId, commercialId),
+        inArray(commissionStatements.status, ['validated', 'contested', 'accepted']),
+      ))
+      .orderBy(desc(commissionStatements.id))
+      .limit(1);
+    return head ? this.loadOneWithItems(eq(commissionStatements.id, head.id)) : null;
   }
 
-  // The commercial's current GENERATED statement (admin work-in-progress), if any.
-  async findGeneratedForCommercial(commercialId: number): Promise<StatementWithItems | null> {
-    return this.loadOneWithItems(and(
-      eq(commissionStatements.commercialId, commercialId),
-      eq(commissionStatements.status, 'generated'),
-    )!);
+  // The commercial's current OPEN statement on the admin side: to-validate
+  // (generated) OR refused (contested). While one exists, regenerating is a no-op
+  // (no parallel statement is created alongside an in-progress/disputed one).
+  async findOpenStatementForCommercial(commercialId: number): Promise<StatementWithItems | null> {
+    const [head] = await this.db
+      .select({ id: commissionStatements.id })
+      .from(commissionStatements)
+      .where(and(
+        eq(commissionStatements.commercialId, commercialId),
+        inArray(commissionStatements.status, ['generated', 'contested']),
+      ))
+      .orderBy(desc(commissionStatements.id))
+      .limit(1);
+    return head ? this.loadOneWithItems(eq(commissionStatements.id, head.id)) : null;
   }
 
   // Loads a single statement with its fee items (one row per item via leftJoin).
@@ -123,21 +140,14 @@ export class StatementRepository {
     return { ...rows[0].statement, items: collectItems(rows) };
   }
 
-  async createHeader(commercialId: number, commercialName: string): Promise<Statement> {
-    const [row] = await this.db
-      .insert(commissionStatements)
-      .values({ commercialId, commercialName, total: 0 })
-      .returning();
-    return row;
-  }
-
-  // Admin edits a fee line on a GENERATED statement: overrides the amount and records the
-  // justification, keeping the original engine value (set on creation) intact.
-  async editFeeItem(itemId: number, amount: number, comment: string): Promise<FeeItem | null> {
+  // Admin edits a fee line: overrides the amount and records the justification,
+  // keeping the original engine value (set on creation) intact. Scoped to the
+  // statement so an itemId from ANOTHER statement can't be touched via a crafted URL.
+  async editFeeItem(statementId: number, itemId: number, amount: number, comment: string): Promise<FeeItem | null> {
     const [item] = await this.db
       .update(feeItems)
       .set({ amount, adjustmentComment: comment })
-      .where(eq(feeItems.id, itemId))
+      .where(and(eq(feeItems.id, itemId), eq(feeItems.statementId, statementId)))
       .returning();
     if (!item) return null;
     await this.recalcTotal(item.statementId);
@@ -246,13 +256,6 @@ export class StatementRepository {
     const [item] = await this.db.insert(feeItems).values(this.toRow(statementId, input)).returning();
     await this.recalcTotal(statementId);
     return item;
-  }
-
-  async deleteFeeItem(statementId: number, itemId: number): Promise<boolean> {
-    const deleted = await this.db.delete(feeItems).where(eq(feeItems.id, itemId)).returning({ id: feeItems.id });
-    if (deleted.length === 0) return false;
-    await this.recalcTotal(statementId);
-    return true;
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────────

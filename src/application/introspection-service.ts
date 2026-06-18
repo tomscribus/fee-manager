@@ -163,7 +163,9 @@ export class IntrospectionService {
       const parsed   = new URL(dataUrl);
       const segments = parsed.pathname.split('/').filter(Boolean);
       for (let i = segments.length; i >= 0; i--) {
-        const specUrl = `${parsed.origin}/${segments.slice(0, i).join('/')}/openapi.json`.replace(/\/+/, '/');
+        // Construit le chemin via join (pas de double slash, ex. i=0) — l'ancien
+        // .replace(/\/+/,'/') non-global cassait au contraire le `//` du protocole.
+        const specUrl = `${parsed.origin}/${[...segments.slice(0, i), 'openapi.json'].join('/')}`;
         const res = await fetch(specUrl, { headers });
         if (!res.ok) continue;
         const spec    = await res.json() as { components?: { schemas?: Record<string, OApiSchema> } };

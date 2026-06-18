@@ -38,8 +38,12 @@ export class CrmClient {
     }
 
     if (res.status === 429 && attempt < 4) {
-      const retryAfter = res.headers.get('Retry-After');
-      const delay = retryAfter ? Number(retryAfter) * 1000 : Math.min(1000 * 2 ** attempt, 16000);
+      // Retry-After peut être un nombre de secondes OU une date HTTP : on n'utilise
+      // que la forme numérique, sinon backoff exponentiel (évite un setTimeout(NaN)
+      // ≈ 0 qui re-spammerait le CRM).
+      const retryAfter = Number(res.headers.get('Retry-After'));
+      const backoff = Math.min(1000 * 2 ** attempt, 16000);
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoff;
       await new Promise(r => setTimeout(r, delay));
       return this.request(url, attempt + 1);
     }

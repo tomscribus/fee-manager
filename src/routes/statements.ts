@@ -243,19 +243,11 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       if (statement.status !== 'generated' && statement.status !== 'contested')
         return c.json({ error: "Seules les lignes d'un relevé à valider ou contesté sont modifiables" }, 400);
       const { amount, comment } = c.req.valid('json');
-      const item = await service.editFeeItem(Number(c.req.param('itemId')), amount, comment);
+      const item = await service.editFeeItem(statement.id, Number(c.req.param('itemId')), amount, comment);
       if (!item) return c.json({ error: 'Not found' }, 404);
       return c.json(item, 200);
     },
   );
-
-  router.delete('/:id/fee-items/:itemId', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const deleted = await service.deleteFeeItem(Number(c.req.param('id')), Number(c.req.param('itemId')));
-    if (!deleted) return c.json({ error: 'Not found' }, 404);
-    return c.body(null, 204);
-  });
 
   // ── Invoice upload (non-admin only) ──────────────────────────────────────
 

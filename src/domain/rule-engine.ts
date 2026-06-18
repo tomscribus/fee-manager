@@ -77,7 +77,11 @@ export class RuleEngine {
     ctxLines: RuleRecord[],
   ): { amount: number; hits: RuleHit[] } {
     const producing = setRules.filter(r => r.conclusion && r.conclusion.params.kind !== ConclusionType.Modifier);
-    const modifiers = setRules.filter(r => r.conclusion?.params.kind === ConclusionType.Modifier);
+    // Modifieurs triés par priorité décroissante : l'ordre d'application change le
+    // résultat ((x+a)*m ≠ x*m+a), il doit donc être déterministe.
+    const modifiers = setRules
+      .filter(r => r.conclusion?.params.kind === ConclusionType.Modifier)
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 
     const hits: RuleHit[] = [];
     let   amount          = 0;

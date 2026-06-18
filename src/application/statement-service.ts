@@ -93,7 +93,9 @@ export class StatementService {
   // Pour repartir d'un calcul neuf, l'admin supprime explicitement le relevé en
   // cours puis régénère (action volontaire, jamais accidentelle).
   async generateForPerson(crmuserId: number, name: string): Promise<StatementWithItems | null> {
-    const existing = await this.statementRepo.findGeneratedForCommercial(crmuserId);
+    // Un relevé en cours (à valider OU refusé) = travail admin figé : on n'en crée
+    // pas un second à côté. Les nouvelles commissions seront captées au cycle suivant.
+    const existing = await this.statementRepo.findOpenStatementForCommercial(crmuserId);
     if (existing) return existing;
 
     const liveItems = await this.computeLiveItems(crmuserId);
@@ -128,8 +130,8 @@ export class StatementService {
 
   // Admin overrides a fee line amount with a justification (the route restricts
   // this to generated statements). The original engine value is preserved.
-  editFeeItem(itemId: number, amount: number, comment: string) {
-    return this.statementRepo.editFeeItem(itemId, amount, comment);
+  editFeeItem(statementId: number, itemId: number, amount: number, comment: string) {
+    return this.statementRepo.editFeeItem(statementId, itemId, amount, comment);
   }
 
   // ── Commissions ledger (admin) ───────────────────────────────────────────────
@@ -154,6 +156,5 @@ export class StatementService {
   refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
   updateInvoicePath(id: number, path: string)   { return this.statementRepo.updateInvoicePath(id, path); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
-  deleteFeeItem(sid: number, iid: number)       { return this.statementRepo.deleteFeeItem(sid, iid); }
   delete(id: number)                            { return this.statementRepo.delete(id); }
 }

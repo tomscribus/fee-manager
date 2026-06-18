@@ -1,7 +1,7 @@
 import { eq, and, asc, type InferSelectModel } from "drizzle-orm";
 import type { Db } from "./client";
 import { runAtomic } from "./atomic";
-import { ruleSets, ruleSetConditions, dataSources } from "./schema";
+import { ruleSets, ruleSetConditions } from "./schema";
 import type { RuleSet, Condition } from "../../domain/rule";
 
 export type CreateRuleSetInput = {
