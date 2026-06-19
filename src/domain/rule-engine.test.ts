@@ -23,6 +23,8 @@ function rule(o: Partial<Rule> & { id: number; ruleSetId: number; conclusion: Co
     name:          `rule-${o.id}`,
     priority:      0,
     enabled:       true,
+    archived:      false,
+    currentVersionId: null,
     conditionMode: 'each_any_line',
     conditions:    [],
     ...o,

@@ -81,10 +81,38 @@ export const rules = sqliteTable("rules", {
     .$type<"each_any_line" | "all_same_line">()
     .notNull()
     .default("each_any_line"),
+  // archived = retirée définitivement (exclue du moteur, conservée pour l'historique,
+  // jamais réutilisée). currentVersionId pointe vers la version courante (rule_versions).
+  archived: integer("archived", { mode: "boolean" }).notNull().default(false),
+  currentVersionId: integer("current_version_id"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
   updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+// Versions IMMUABLES d'une règle : à chaque create/update on fige un snapshot
+// complet (conditions + conclusion). Les relevés référencent la version appliquée
+// (fee_items.rules_detail[].ruleVersionId) → on peut toujours revoir la définition
+// EXACTE utilisée, même si la règle est ensuite modifiée, archivée ou supprimée.
+// Pas de FK sur rule_id : table d'audit découplée qui survit à tout.
+export type RuleVersionSnapshot = {
+  name: string;
+  priority: number;
+  conditionMode: "each_any_line" | "all_same_line";
+  ruleSetId: number;
+  conditions: { type: string; params: unknown }[];
+  conclusion: { params: unknown } | null;
+};
+
+export const ruleVersions = sqliteTable("rule_versions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ruleId: integer("rule_id").notNull(),
+  version: integer("version").notNull(),
+  snapshot: text("snapshot", { mode: "json" }).$type<RuleVersionSnapshot>().notNull(),
+  createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
 });
@@ -144,6 +172,7 @@ export type RulesDetailEntry = {
   commission: number;
   op?: "multiply" | "add" | "subtract";
   value?: number;
+  ruleVersionId?: number | null;   // version EXACTE de la règle appliquée (audit)
 };
 
 export const feeItems = sqliteTable("fee_items", {

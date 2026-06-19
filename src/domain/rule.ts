@@ -87,6 +87,8 @@ export type Rule = {
   name: string;
   priority: number;
   enabled: boolean;
+  archived: boolean;
+  currentVersionId: number | null;
   ruleSetId: number;
   conditionMode: "each_any_line" | "all_same_line";
   conditions: Condition[];

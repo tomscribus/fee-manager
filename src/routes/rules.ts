@@ -24,16 +24,38 @@ export function rulesRouter(ruleRepo: RuleRepository) {
   const router = new Hono<HonoEnv>();
   router.use(requireAdmin);
 
+  // Liste vivante (sans les archivées).
   router.get('/', async (c) => {
-    const rules = await ruleRepo.findAll();
-    return c.json(rules, 200);
+    return c.json(await ruleRepo.findActive(), 200);
+  });
+
+  // Règles archivées (consultation/restauration).
+  router.get('/archived', async (c) => {
+    return c.json(await ruleRepo.findArchived(), 200);
+  });
+
+  // Backfill ponctuel : fige une v1 pour les règles qui n'ont pas encore de
+  // version courante (migration). Idempotent (n'agit que sur current_version_id null).
+  router.post('/backfill-versions', async (c) => {
+    let n = 0;
+    for (const r of await ruleRepo.findAll()) {
+      if (r.currentVersionId == null) { await ruleRepo.snapshotVersion(r); n++; }
+    }
+    return c.json({ backfilled: n }, 200);
+  });
+
+  // Snapshot immuable d'une version de règle (audit : « règle exacte appliquée »).
+  router.get('/versions/:vid', async (c) => {
+    const version = await ruleRepo.getVersion(Number(c.req.param('vid')));
+    if (!version) return c.json({ error: 'Not found' }, 404);
+    return c.json(version, 200);
   });
 
   // Analyse statique (hors calcul) : chevauchements de modificateurs/productrices
   // qui ne tiennent que par convention sur les conditions → fragiles. On ne lint
-  // que les règles ACTIVÉES (une règle désactivée ne se déclenche pas).
+  // que les règles ACTIVES (non archivées) ET activées.
   router.get('/lint', async (c) => {
-    const rules = await ruleRepo.findAll();
+    const rules = await ruleRepo.findActive();
     return c.json({ warnings: lintRules(rules.filter(r => r.enabled)) }, 200);
   });
 
@@ -59,6 +81,18 @@ export function rulesRouter(ruleRepo: RuleRepository) {
     return c.json(rule, 200);
   });
 
+  // Archiver (retire du moteur, conserve) / restaurer.
+  router.patch('/:id/archive', async (c) => {
+    return (await ruleRepo.archive(Number(c.req.param('id'))))
+      ? c.body(null, 204) : c.json({ error: 'Not found' }, 404);
+  });
+  router.patch('/:id/restore', async (c) => {
+    return (await ruleRepo.restore(Number(c.req.param('id'))))
+      ? c.body(null, 204) : c.json({ error: 'Not found' }, 404);
+  });
+
+  // Suppression DURE (depuis la vue archivées, pour le ménage définitif). Les
+  // versions et les relevés gardent leur snapshot, donc l'historique survit.
   router.delete('/:id', async (c) => {
     const id = Number(c.req.param('id'));
     const deleted = await ruleRepo.delete(id);

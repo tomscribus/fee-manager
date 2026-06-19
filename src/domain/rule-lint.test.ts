@@ -8,9 +8,11 @@ const cond = (field: string, type: ConditionType, value?: unknown): Condition =>
 let nextId = 1;
 const mod = (setId: number, name: string, conds: Condition[], priority = 1): Rule =>
   ({ id: nextId++, name, priority, enabled: true, ruleSetId: setId, conditionMode: 'each_any_line',
+     archived: false, currentVersionId: null,
      conditions: conds, conclusion: { params: { kind: ConclusionType.Modifier, operation: 'multiply', value: 1 } as never } });
 const prod = (setId: number, name: string, conds: Condition[], priority: number): Rule =>
   ({ id: nextId++, name, priority, enabled: true, ruleSetId: setId, conditionMode: 'each_any_line',
+     archived: false, currentVersionId: null,
      conditions: conds, conclusion: { params: { kind: ConclusionType.Fixed, amount: 100 } as never } });
 
 const kinds = (w: LintWarning[]) => w.map(x => x.kind);

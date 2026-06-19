@@ -33,11 +33,15 @@ export class CommissionEngine {
     ]);
     const estimates = await this.fetchEstimates(estimatesUrl);
 
+    // Fige la version EXACTE appliquée pour chaque règle (audit) : on récupère la
+    // version courante de chaque règle au moment du calcul.
+    const versionByRuleId = new Map(rules.map(r => [r.id, r.currentVersionId]));
+
     return this.engine.calculate(estimates, ruleSets, rules).map(outcome => ({
       data:       outcome.data,
       amount:     outcome.amount,
       categories: operationCategories(outcome.data),
-      rules:      outcome.rules.map(h => ({ ruleId: h.ruleId, ruleName: h.ruleName, commission: h.amount, op: h.op, value: h.value })),
+      rules:      outcome.rules.map(h => ({ ruleId: h.ruleId, ruleName: h.ruleName, commission: h.amount, op: h.op, value: h.value, ruleVersionId: versionByRuleId.get(h.ruleId) ?? null })),
     }));
   }
 
