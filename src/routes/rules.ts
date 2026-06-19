@@ -6,6 +6,7 @@ import type { RuleRepository } from '../infrastructure/db/rule-repository';
 import type { HonoEnv } from '../middleware/auth';
 import { requireAdmin } from '../middleware/guards';
 import { ConditionSchema, ConclusionSchema, normalizeConditions } from '../validation/schemas';
+import { lintRules } from '../domain/rule-lint';
 
 const CreateRuleSchema = z.object({
   name:          z.string().min(1),
@@ -26,6 +27,21 @@ export function rulesRouter(ruleRepo: RuleRepository) {
   router.get('/', async (c) => {
     const rules = await ruleRepo.findAll();
     return c.json(rules, 200);
+  });
+
+  // Analyse statique (hors calcul) : chevauchements de modificateurs/productrices
+  // qui ne tiennent que par convention sur les conditions → fragiles. On ne lint
+  // que les règles ACTIVÉES (une règle désactivée ne se déclenche pas).
+  router.get('/lint', async (c) => {
+    const rules = await ruleRepo.findAll();
+    return c.json({ warnings: lintRules(rules.filter(r => r.enabled)) }, 200);
+  });
+
+  // Lint « et-si » : lint d'un état HYPOTHÉTIQUE de règles (envoyé par le client)
+  // pour avertir AVANT d'appliquer une modification.
+  router.post('/lint', zValidator('json', z.object({ rules: z.array(z.any()) })), async (c) => {
+    const { rules } = c.req.valid('json') as { rules: Parameters<typeof lintRules>[0] };
+    return c.json({ warnings: lintRules(rules.filter(r => r.enabled)) }, 200);
   });
 
   router.post('/', zValidator('json', CreateRuleSchema), async (c) => {
