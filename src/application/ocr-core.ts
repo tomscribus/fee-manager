@@ -17,6 +17,10 @@ export type OcrResult = {
   discrepancies:  string[];
 };
 
+// Lignes ATTENDUES (depuis le relevé) à retrouver dans la facture.
+export type ExpectedLine = { label: string; amountHt: number };
+export type Expected     = { totalHt: number; lines: ExpectedLine[] };
+
 const TOLERANCE = 0.10;
 const TVA_RATE  = 1.20;
 
@@ -32,6 +36,18 @@ function parseAmount(s: string): number | null {
   return isNaN(n) ? null : n;
 }
 
+// Tous les montants (xxx,dd) présents dans un fragment de texte.
+function amountsIn(line: string): number[] {
+  const out: number[] = [];
+  const re = /(\d+(?:[ \u00a0\u202f]\d{3})*[.,]\d{2})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const n = parseAmount(m[1]);
+    if (n !== null) out.push(n);
+  }
+  return out;
+}
+
 export function parseTotals(text: string): InvoiceTotals {
   const amt = '([\\d\\s\\u00a0\\u202f]+[,.]\\d{2})';
   const ht  = text.match(new RegExp(`total\\s*h\\.?t\\.?[\\s:]*${amt}`, 'i'));
@@ -44,12 +60,14 @@ export function parseTotals(text: string): InvoiceTotals {
   };
 }
 
-// Analyse le TEXTE déjà extrait : cohérence des montants HT/TTC vs le relevé.
-export function analyzeText(text: string, statementTotal: number): OcrResult {
+// Analyse le TEXTE déjà extrait : (1) cohérence des totaux HT/TTC, (2) chaque
+// LIGNE attendue du relevé doit apparaître dans la facture (montant strict +
+// libellé présent). Le contrôle du total HT garde déjà contre les lignes en trop.
+export function analyzeText(text: string, expected: Expected): OcrResult {
   const inv  = parseTotals(text);
   const disc: string[] = [];
-  const expHt  = round2(statementTotal);
-  const expTtc = round2(statementTotal * TVA_RATE);
+  const expHt  = round2(expected.totalHt);
+  const expTtc = round2(expected.totalHt * TVA_RATE);
 
   if (inv.totalHt === null) {
     disc.push('Total HT non trouvé dans la facture');
@@ -63,20 +81,43 @@ export function analyzeText(text: string, statementTotal: number): OcrResult {
     disc.push(`Total TTC : facture ${eur(inv.totalTtc)} € ≠ attendu ${eur(expTtc)} €`);
   }
 
+  // Vérification LIGNE À LIGNE. On ignore les lignes de totaux (total/TVA/TTC) ;
+  // chaque montant de ligne attendu doit correspondre à une ligne distincte de la
+  // facture, portant un libellé (strict sur le montant, tolérant sur le libellé).
+  const lineItems = text
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l && !/total|t\.?v\.?a|t\.?t\.?c/i.test(l))
+    .flatMap(l => amountsIn(l).map(amount => ({ line: l, amount })));
+
+  const used = new Set<number>();
+  for (const exp of expected.lines) {
+    const target = round2(exp.amountHt);
+    const idx = lineItems.findIndex((it, i) => !used.has(i) && Math.abs(it.amount - target) <= 0.02);
+    if (idx === -1) {
+      disc.push(`Ligne « ${exp.label} » (${eur(target)} €) introuvable dans la facture`);
+    } else {
+      used.add(idx);
+      if (!/[A-Za-zÀ-ÿ]{3,}/.test(lineItems[idx].line)) {
+        disc.push(`Ligne à ${eur(target)} € sans libellé identifiable`);
+      }
+    }
+  }
+
   return {
     success: true,
     match: disc.length === 0,
     invoiceTotals: inv,
-    statementTotal,
+    statementTotal: expected.totalHt,
     discrepancies: disc,
   };
 }
 
-export function extractionFailed(statementTotal: number, message: string): OcrResult {
+export function extractionFailed(totalHt: number, message: string): OcrResult {
   return {
     success: false, match: false,
     invoiceTotals: { totalHt: null, tva: null, totalTtc: null },
-    statementTotal,
+    statementTotal: totalHt,
     discrepancies: [`Extraction échouée : ${message}`],
   };
 }

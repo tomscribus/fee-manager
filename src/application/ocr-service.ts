@@ -1,8 +1,8 @@
 import { join } from 'path';
 import { mkdirSync, rmSync } from 'fs';
-import { analyzeText, extractionFailed, type OcrResult } from './ocr-core';
+import { analyzeText, extractionFailed, type OcrResult, type Expected } from './ocr-core';
 
-export type { InvoiceTotals, OcrResult } from './ocr-core';
+export type { InvoiceTotals, OcrResult, Expected, ExpectedLine } from './ocr-core';
 
 async function run(cmd: string[]): Promise<{ out: string; ok: boolean }> {
   const proc = Bun.spawn(cmd, { stdout: 'pipe', stderr: 'pipe' });
@@ -31,12 +31,12 @@ async function extractText(pdfPath: string): Promise<string> {
 }
 
 // Local Bun server: extract text via pdftotext/tesseract, then analyse (core).
-export async function analyzeInvoice(pdfPath: string, statementTotal: number): Promise<OcrResult> {
+export async function analyzeInvoice(pdfPath: string, expected: Expected): Promise<OcrResult> {
   let text: string;
   try {
     text = await extractText(pdfPath);
   } catch (e) {
-    return extractionFailed(statementTotal, (e as Error).message);
+    return extractionFailed(expected.totalHt, (e as Error).message);
   }
-  return analyzeText(text, statementTotal);
+  return analyzeText(text, expected);
 }

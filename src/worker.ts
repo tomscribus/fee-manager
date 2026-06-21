@@ -21,20 +21,20 @@ function makeInvoiceBackend(bucket: R2Bucket | undefined, ai: Ai | undefined): I
       await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/pdf' } });
       return key;
     },
-    async analyze(key, statementTotal) {
-      if (!bucket || !ai) return extractionFailed(statementTotal, 'OCR indisponible (R2 ou Workers AI non configuré)');
+    async analyze(key, expected) {
+      if (!bucket || !ai) return extractionFailed(expected.totalHt, 'OCR indisponible (R2 ou Workers AI non configuré)');
       try {
         const obj = await bucket.get(key);
-        if (!obj) return extractionFailed(statementTotal, 'Fichier introuvable dans le stockage');
+        if (!obj) return extractionFailed(expected.totalHt, 'Fichier introuvable dans le stockage');
         const blob = await obj.blob();
         // Markdown Conversion (Workers AI) : PDF/image → texte markdown (OCR inclus).
         const [doc] = await ai.toMarkdown([{ name: key.split('/').pop() ?? 'invoice.pdf', blob }]);
         if (!doc || !('data' in doc)) {
-          return extractionFailed(statementTotal, doc && 'error' in doc ? doc.error : 'Conversion du document échouée');
+          return extractionFailed(expected.totalHt, doc && 'error' in doc ? doc.error : 'Conversion du document échouée');
         }
-        return analyzeText(doc.data, statementTotal);
+        return analyzeText(doc.data, expected);
       } catch (e) {
-        return extractionFailed(statementTotal, (e as Error).message);
+        return extractionFailed(expected.totalHt, (e as Error).message);
       }
     },
   };

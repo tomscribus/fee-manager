@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import type { OcrResult } from '../application/ocr-service';
+import type { OcrResult, Expected } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
 import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
@@ -11,7 +11,7 @@ import type { CrmClient } from '../infrastructure/crm-client';
 
 export type InvoiceBackend = {
   store(id: number, file: File): Promise<string>;
-  analyze(pathOrKey: string, statementTotal: number): Promise<OcrResult>;
+  analyze(pathOrKey: string, expected: Expected): Promise<OcrResult>;
 };
 
 const FORBIDDEN = { error: 'Accès refusé' } as const;
@@ -264,7 +264,13 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     if (!(file instanceof File)) return c.json({ error: 'Fichier manquant' }, 400);
 
     const storedPath = await invoiceBackend.store(loaded.id, file);
-    const ocr = await invoiceBackend.analyze(storedPath, loaded.total);
+    // Lignes attendues = celles du relevé : chaque ligne doit être reproduite
+    // dans la facture (montant strict + libellé présent), en plus des totaux.
+    const expected = {
+      totalHt: loaded.total,
+      lines:   loaded.items.map(it => ({ label: it.label, amountHt: it.amount })),
+    };
+    const ocr = await invoiceBackend.analyze(storedPath, expected);
     if (!ocr.match) {
       return c.json({ error: 'Facture non conforme', ocr }, 422);
     }
