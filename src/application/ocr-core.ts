@@ -50,9 +50,11 @@ function amountsIn(line: string): number[] {
 
 export function parseTotals(text: string): InvoiceTotals {
   const amt = '([\\d\\s\\u00a0\\u202f]+[,.]\\d{2})';
-  const ht  = text.match(new RegExp(`total\\s*h\\.?t\\.?[\\s:]*${amt}`, 'i'));
+  // [^\n\d]* après le libellé : tolère les séparateurs (« : », « | » des tableaux
+  // markdown de toMarkdown, etc.) jusqu'au montant, sans franchir la ligne.
+  const ht  = text.match(new RegExp(`total\\s*h\\.?t\\.?[^\\n\\d]*${amt}`, 'i'));
   const tva = text.match(new RegExp(`t\\.?v\\.?a\\.?[^\\n\\d]*${amt}`, 'i'));
-  const ttc = text.match(new RegExp(`total\\s*t\\.?t\\.?c\\.?[\\s:]*${amt}`, 'i'));
+  const ttc = text.match(new RegExp(`total\\s*t\\.?t\\.?c\\.?[^\\n\\d]*${amt}`, 'i'));
   return {
     totalHt:  ht  ? parseAmount(ht[1])  : null,
     tva:      tva ? parseAmount(tva[1]) : null,

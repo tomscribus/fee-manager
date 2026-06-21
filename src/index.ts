@@ -18,6 +18,11 @@ const bunInvoiceBackend: InvoiceBackend = {
     return path;
   },
   analyze: analyzeInvoice,
+  async retrieve(path) {
+    const f = Bun.file(path);
+    if (!(await f.exists())) return null;
+    return { stream: f.stream(), contentType: f.type || 'application/pdf' };
+  },
 };
 
 const crm = new CrmClient(process.env.CRM_BASE_URL ?? '', process.env.CRM_API_TOKEN ?? '');

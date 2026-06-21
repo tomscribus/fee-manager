@@ -37,6 +37,12 @@ function makeInvoiceBackend(bucket: R2Bucket | undefined, ai: Ai | undefined): I
         return extractionFailed(expected.totalHt, (e as Error).message);
       }
     },
+    async retrieve(key) {
+      if (!bucket) return null;
+      const obj = await bucket.get(key);
+      if (!obj) return null;
+      return { stream: obj.body, contentType: obj.httpMetadata?.contentType ?? 'application/pdf' };
+    },
   };
 }
 

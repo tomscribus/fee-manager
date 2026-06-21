@@ -42,3 +42,21 @@ test('total HT faux → non conforme (garde contre lignes en trop)', () => {
   const text = inv(['Pose 500,00 €', ...totals(700)]);
   expect(analyzeText(text, { totalHt: 500, lines: [{ label: 'A', amountHt: 500 }] }).match).toBe(false);
 });
+
+// Format RÉEL de Workers AI toMarkdown : tableau markdown à pipes (les totaux
+// « | Total H.T. : | 1 300,00 EUR | » buttaient sur le `|`).
+test('format markdown toMarkdown (pipes) → totaux + lignes reconnus', () => {
+  const text = inv([
+    '| Designation |  Montant HT |',
+    '| - | - |',
+    '| Commissions photovoltaiques — Marc DEBOU |  500,00 EUR |',
+    '| Commissions photovoltaiques — Damien KANDULA |  800,00 EUR |',
+    '| Total H.T. : |  1 300,00 EUR |',
+    '| - | - |',
+    '| T.V.A. 20% : |  260,00 EUR |',
+    '| Total T.T.C. : |  1 560,00 EUR |',
+  ]);
+  const r = analyzeText(text, { totalHt: 1300, lines: [{ label: 'DEBOU', amountHt: 500 }, { label: 'KANDULA', amountHt: 800 }] });
+  expect(r.discrepancies).toEqual([]);
+  expect(r.match).toBe(true);
+});

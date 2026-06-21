@@ -12,6 +12,7 @@ import type { CrmClient } from '../infrastructure/crm-client';
 export type InvoiceBackend = {
   store(id: number, file: File): Promise<string>;
   analyze(pathOrKey: string, expected: Expected): Promise<OcrResult>;
+  retrieve(pathOrKey: string): Promise<{ stream: ReadableStream; contentType: string } | null>;
 };
 
 const FORBIDDEN = { error: 'Accès refusé' } as const;
@@ -249,8 +250,23 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     },
   );
 
-  // ── Invoice upload (non-admin only) ──────────────────────────────────────
+  // ── Invoice ──────────────────────────────────────────────────────────────
 
+  // Sert le fichier facture stocké (admin ou propriétaire du relevé).
+  router.get('/:id/invoice', async (c) => {
+    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
+    if (loaded instanceof Response) return loaded;
+    if (!loaded.invoicePath) return c.json({ error: 'Aucune facture déposée' }, 404);
+    const file = await invoiceBackend.retrieve(loaded.invoicePath);
+    if (!file) return c.json({ error: 'Fichier introuvable' }, 404);
+    const name = loaded.invoicePath.split('/').pop() ?? 'facture.pdf';
+    return c.body(file.stream, 200, {
+      'Content-Type':        file.contentType,
+      'Content-Disposition': `inline; filename="${name}"`,
+    });
+  });
+
+  // Upload de la facture (non-admin only).
   router.post('/:id/invoice', async (c) => {
     const denied = requireNonAdmin(c);
     if (denied) return denied;
