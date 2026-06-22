@@ -65,11 +65,12 @@ export function resolveIdentity(authHeader: string | undefined, devRaw?: string)
 const IDP_ISSUER   = 'https://id.groupeverlaine.com';
 const IDP_AUDIENCE = 'fees.groupeverlaine.com';
 
-// JWKS de l'IdP EMBARQUÉ : un Worker Cloudflare ne peut pas fetch
-// id.groupeverlaine.com (Worker → app edge même réseau Cloudflare → non-200), donc
-// pas de createRemoteJWKSet. Clé EC P-256 / ES256.
-// ⚠️ À METTRE À JOUR si l'IdP fait tourner sa clé (le `kid` change).
-const IDP_JWKS: JSONWebKeySet = {
+// JWKS de l'IdP via PROXY CRM : un Worker Cloudflare ne peut pas fetch
+// id.groupeverlaine.com (la sous-requête court-circuite l'app edge et tape l'origine
+// nginx → 404). On récupère donc les clés via `${CRM_BASE_URL}/jwks` (le CRM, lui,
+// y arrive), avec cache in-isolate (TTL 1h) → rotation de clé automatique.
+// Fallback embarqué si le proxy CRM est indisponible (résilience).
+const IDP_JWKS_FALLBACK: JSONWebKeySet = {
   keys: [{
     kty: 'EC', crv: 'P-256',
     x:   'LwnkhfQFCVIWELS4M82bnXYRHS4-WrC5SabyKU6tesE',
@@ -77,8 +78,24 @@ const IDP_JWKS: JSONWebKeySet = {
     kid: '9f0a41a5-7386-4075-99a1-4b2859b60de9', use: 'sig', alg: 'ES256',
   }],
 };
-let   idpJwks: ReturnType<typeof createLocalJWKSet> | null = null;
-const getIdpJwks = () => (idpJwks ??= createLocalJWKSet(IDP_JWKS));
+const JWKS_TTL_MS = 3600_000;
+let   keySetCache: { keySet: ReturnType<typeof createLocalJWKSet>; exp: number } | null = null;
+
+async function getKeySet(crmBaseUrl: string): Promise<ReturnType<typeof createLocalJWKSet>> {
+  const now = Date.now();
+  if (keySetCache && keySetCache.exp > now) return keySetCache.keySet;
+  let jwks: JSONWebKeySet = IDP_JWKS_FALLBACK;
+  try {
+    const res = await fetch(`${crmBaseUrl}/jwks`);
+    if (res.ok) {
+      const body = await res.json() as JSONWebKeySet;
+      if (Array.isArray(body?.keys) && body.keys.length > 0) jwks = body;
+    }
+  } catch { /* garde le fallback embarqué */ }
+  const keySet = createLocalJWKSet(jwks);
+  keySetCache = { keySet, exp: now + JWKS_TTL_MS };
+  return keySet;
+}
 
 function bearerFrom(authHeader: string | undefined): string | null {
   if (!authHeader?.startsWith('Bearer ')) return null;
@@ -86,10 +103,10 @@ function bearerFrom(authHeader: string | undefined): string | null {
   return t || null;
 }
 
-// Vérif LOCALE du token (rejette forgé/expiré sans appeler le CRM).
-async function verifyAccessToken(token: string): Promise<Record<string, unknown> | null> {
+// Vérif LOCALE du token (rejette forgé/expiré). Clés via le proxy CRM (cachées).
+async function verifyAccessToken(token: string, crmBaseUrl: string): Promise<Record<string, unknown> | null> {
   try {
-    const { payload } = await jwtVerify(token, getIdpJwks(), { issuer: IDP_ISSUER, audience: IDP_AUDIENCE });
+    const { payload } = await jwtVerify(token, await getKeySet(crmBaseUrl), { issuer: IDP_ISSUER, audience: IDP_AUDIENCE });
     return payload as Record<string, unknown>;
   } catch {
     return null;
@@ -111,8 +128,8 @@ async function resolveCrmIdentity(token: string, crmBaseUrl: string): Promise<Cr
 }
 
 export async function identityFromToken(token: string, env: Bindings): Promise<Identity | null> {
-  // 1) Vérif locale (defense in depth).
-  const claims = await verifyAccessToken(token);
+  // 1) Vérif locale (defense in depth) — clés via le proxy JWKS du CRM.
+  const claims = await verifyAccessToken(token, env.CRM_BASE_URL);
   if (!claims) return null;
 
   const props   = (claims['properties'] && typeof claims['properties'] === 'object')
