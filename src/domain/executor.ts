@@ -7,36 +7,66 @@ import {
 } from "./rule";
 import { getField } from "./field-resolver";
 
+// Détail GÉNÉRIQUE d'un terme résolu d'une formule (aucune connaissance métier) :
+// permet de rendre le calcul lisible (« 60 × 16 = 960 »). value = la valeur
+// numérique réellement utilisée (champ résolu, ou montant de tranche d'un `range`).
+export type FormulaTermDetail = {
+  role:   "base" | "multiplier" | "addition";
+  kind:   "fixed" | "field" | "range";
+  field?: string;
+  value:  number;
+};
+
 export class RuleExecutor {
   compute(conclusion: Conclusion, rootItem: Record<string, unknown>): number {
+    return this.computeDetailed(conclusion, rootItem).amount;
+  }
+
+  // Comme compute(), mais renvoie aussi le détail des termes de la formule.
+  computeDetailed(
+    conclusion: Conclusion,
+    rootItem: Record<string, unknown>,
+  ): { amount: number; terms: FormulaTermDetail[] } {
     return this.computeFromParams(conclusion.params, rootItem);
   }
 
   private computeFromParams(
     params: ConclusionParams,
     rootItem: Record<string, unknown>,
-  ): number {
+  ): { amount: number; terms: FormulaTermDetail[] } {
     switch (params.kind) {
       case ConclusionType.Fixed:
-        return params.amount;
+        return { amount: params.amount, terms: [] };
 
       case ConclusionType.Formula: {
-        const base = this.resolveTerm(params.base, rootItem);
-        const product = params.multipliers.reduce(
-          (acc, t) => acc * this.resolveTerm(t, rootItem),
-          base,
-        );
-        return params.additions.reduce(
-          (acc, t) => acc + this.resolveTerm(t, rootItem),
-          product,
-        );
+        const terms: FormulaTermDetail[] = [];
+        const baseVal = this.resolveTerm(params.base, rootItem);
+        terms.push(this.termDetail("base", params.base, baseVal));
+
+        let product = baseVal;
+        for (const t of params.multipliers) {
+          const v = this.resolveTerm(t, rootItem);
+          terms.push(this.termDetail("multiplier", t, v));
+          product *= v;
+        }
+
+        let amount = product;
+        for (const t of params.additions) {
+          const v = this.resolveTerm(t, rootItem);
+          terms.push(this.termDetail("addition", t, v));
+          amount += v;
+        }
+        return { amount, terms };
       }
 
       case ConclusionType.Range:
-        return this.bracketAmount(
-          params.brackets,
-          this.resolveAmount(params.field, rootItem),
-        );
+        return {
+          amount: this.bracketAmount(
+            params.brackets,
+            this.resolveAmount(params.field, rootItem),
+          ),
+          terms: [],
+        };
 
       case ConclusionType.Modifier:
         throw new Error(
@@ -50,6 +80,19 @@ export class RuleExecutor {
         );
       }
     }
+  }
+
+  private termDetail(
+    role: FormulaTermDetail["role"],
+    term: FormulaTerm,
+    value: number,
+  ): FormulaTermDetail {
+    return {
+      role,
+      kind:  term.kind,
+      field: term.kind === "fixed" ? undefined : term.field,
+      value,
+    };
   }
 
   private resolveTerm(

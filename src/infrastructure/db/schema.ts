@@ -173,6 +173,14 @@ export type RulesDetailEntry = {
   op?: "multiply" | "add" | "subtract";
   value?: number;
   ruleVersionId?: number | null;   // version EXACTE de la règle appliquée (audit)
+  // Termes résolus de la formule (règles productrices) → calcul lisible
+  // « 60 × 16 = 960 ». Générique : aucun champ métier en dur.
+  terms?: {
+    role: "base" | "multiplier" | "addition";
+    kind: "fixed" | "field" | "range";
+    field?: string;
+    value: number;
+  }[];
 };
 
 export const feeItems = sqliteTable("fee_items", {

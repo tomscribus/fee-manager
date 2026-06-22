@@ -63,3 +63,39 @@ describe('formula with a range multiplier', () => {
     expect(run(params, { surface: 100, price_m2: 150 })).toBe(0);
   });
 });
+
+// computeDetailed() expose les termes résolus de la formule (générique) pour un
+// affichage lisible « base × multiplicateurs (+ additions) = montant ».
+describe('computeDetailed — décomposition générique des termes', () => {
+  test('base + multiplicateur range : valeurs résolues (surface × €/m²)', () => {
+    const params: Conclusion['params'] = {
+      kind: ConclusionType.Formula,
+      base: { kind: 'field', field: 'surface' },
+      multipliers: [{ kind: 'range', field: 'price_m2', brackets: [{ min: 200, max: 210, amount: 16 }] }],
+      additions: [],
+    };
+    const r = exec.computeDetailed({ params } as Conclusion, { surface: 60, price_m2: 205 });
+    expect(r.amount).toBe(960);
+    expect(r.terms).toEqual([
+      { role: 'base',       kind: 'field', field: 'surface',  value: 60 },
+      { role: 'multiplier', kind: 'range', field: 'price_m2', value: 16 }, // montant de tranche
+    ]);
+  });
+
+  test('produit de deux champs + fixe (crépi : m² × prix × 10%)', () => {
+    const params: Conclusion['params'] = {
+      kind: ConclusionType.Formula,
+      base: { kind: 'field', field: 'crepi_m2' },
+      multipliers: [{ kind: 'field', field: 'crepi_prix' }, { kind: 'fixed', amount: 0.1 }],
+      additions: [],
+    };
+    const r = exec.computeDetailed({ params } as Conclusion, { crepi_m2: 51, crepi_prix: 90 });
+    expect(r.amount).toBeCloseTo(459, 5);
+    expect(r.terms.map(t => t.value)).toEqual([51, 90, 0.1]);
+  });
+
+  test('conclusion fixed : pas de termes', () => {
+    const r = exec.computeDetailed({ params: { kind: ConclusionType.Fixed, amount: 500 } } as Conclusion, {});
+    expect(r).toEqual({ amount: 500, terms: [] });
+  });
+});

@@ -1,6 +1,6 @@
 import { ConclusionType, type Condition, type Conclusion, type Rule, type RuleSet } from './rule';
 import { RuleEvaluator } from './evaluator';
-import { RuleExecutor } from './executor';
+import { RuleExecutor, type FormulaTermDetail } from './executor';
 
 // A record the engine evaluates rules against. May carry a `lines` array of
 // sub-records (line items); line conditions/conclusions are evaluated per line.
@@ -12,6 +12,7 @@ export type RuleHit = {
   amount:   number;                            // base amount for a producing rule, net delta for a modifier
   op?:      'multiply' | 'add' | 'subtract';   // set only for modifier rules
   value?:   number;                            // the modifier operand (e.g. 1.2, 200)
+  terms?:   FormulaTermDetail[];               // resolved formula terms (producing rules) — for a readable breakdown
 };
 
 export type RuleOutcome = {
@@ -93,9 +94,10 @@ export class RuleEngine {
       const matchingLine = this.findPrimaryLine(rule.conclusion!, record, ctxLines);
       if (!matchingLine) continue;
 
-      const earned = this.executor.compute(rule.conclusion!, { ...record, lines: matchingLine });
+      const { amount: earned, terms } = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: matchingLine });
       amount += earned;
-      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned });
+      // `terms` only carries weight for formula rules; omit it for fixed/range.
+      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(terms.length > 0 && { terms }) });
       break;
     }
 

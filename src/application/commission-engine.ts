@@ -41,7 +41,7 @@ export class CommissionEngine {
       data:       outcome.data,
       amount:     outcome.amount,
       categories: operationCategories(outcome.data),
-      rules:      outcome.rules.map(h => ({ ruleId: h.ruleId, ruleName: h.ruleName, commission: h.amount, op: h.op, value: h.value, ruleVersionId: versionByRuleId.get(h.ruleId) ?? null })),
+      rules:      outcome.rules.map(h => ({ ruleId: h.ruleId, ruleName: h.ruleName, commission: h.amount, op: h.op, value: h.value, terms: h.terms, ruleVersionId: versionByRuleId.get(h.ruleId) ?? null })),
     }));
   }
 
