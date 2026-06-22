@@ -55,27 +55,27 @@ export function resolveIdentity(authHeader: string | undefined, devRaw?: string)
   return claims ? claimsToIdentity(claims) : null;
 }
 
-// ── SSO id.groupeverlaine.com : cookie `id_at` vérifié via JWKS (ES256) ────────
-// L'IdP émet un access token JWT (aud=identity) dans un cookie HttpOnly posé sur
-// `.groupeverlaine.com`. On le vérifie en stateless (signature JWKS + iss/aud/exp).
+// ── SSO id.groupeverlaine.com : access token Fees (Bearer) vérifié via JWKS ────
+// Modèle app-token : le front obtient un access token (aud=fees.groupeverlaine.com,
+// claims sous `properties`) via OAuth code+PKCE et l'envoie en `Authorization:
+// Bearer`. On le VÉRIFIE LOCALEMENT (signature JWKS ES256 + iss/aud/exp — defense
+// in depth), PUIS on résout crmuser_id/id_affiliate via l'endpoint `/identity` du
+// CRM (qui re-vérifie le token et ne renvoie que l'identité du porteur).
 
 const IDP_ISSUER   = 'https://id.groupeverlaine.com';
-const IDP_AUDIENCE = 'identity';
+const IDP_AUDIENCE = 'fees.groupeverlaine.com';
 let   idpJwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 const getIdpJwks = () =>
   (idpJwks ??= createRemoteJWKSet(new URL(`${IDP_ISSUER}/.well-known/jwks.json`)));
 
-function getCookie(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(';')) {
-    const eq = part.indexOf('=');
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
-  }
-  return null;
+function bearerFrom(authHeader: string | undefined): string | null {
+  if (!authHeader?.startsWith('Bearer ')) return null;
+  const t = authHeader.slice(7).trim();
+  return t || null;
 }
 
-async function verifyIdAt(token: string): Promise<Record<string, unknown> | null> {
+// Vérif LOCALE du token (rejette forgé/expiré sans appeler le CRM).
+async function verifyAccessToken(token: string): Promise<Record<string, unknown> | null> {
   try {
     const { payload } = await jwtVerify(token, getIdpJwks(), { issuer: IDP_ISSUER, audience: IDP_AUDIENCE });
     return payload as Record<string, unknown>;
@@ -84,54 +84,59 @@ async function verifyIdAt(token: string): Promise<Record<string, unknown> | null
   }
 }
 
-// Bénéficiaires : on résout crmuser_id + id_affiliate en transmettant l'`id_at`
-// au `/me` du CRM (qui fait déjà le mapping email→iso_crmusers). Le CRM est la
-// source de vérité ; pas de copie d'annuaire côté fee-manager.
-type CrmMeUser = { id_crmuser: number; user_name: string; id_affiliate: number };
-async function resolveCrmUser(idAt: string, crmBaseUrl: string): Promise<CrmMeUser | null> {
+// Résolution crmuser_id + id_affiliate via `/identity` du CRM (auto-scopé : renvoie
+// l'identité DU PORTEUR du token). Le CRM est la source de vérité (email→iso_crmusers).
+type CrmIdentity = { id_crmuser: number; user_name: string; id_affiliate: number; roles?: string[] };
+async function resolveCrmIdentity(token: string, crmBaseUrl: string): Promise<CrmIdentity | null> {
   try {
-    const res = await fetch(`${crmBaseUrl}/me`, { headers: { Cookie: `id_at=${idAt}` } });
+    const res = await fetch(`${crmBaseUrl}/identity`, { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) return null;
-    const body = await res.json() as { user?: CrmMeUser };
-    return body.user ?? null;
+    const body = await res.json() as { data?: CrmIdentity };
+    return body.data ?? null;
   } catch {
     return null;
   }
 }
 
-export async function identityFromIdAt(idAt: string, env: Bindings): Promise<Identity | null> {
-  const claims = await verifyIdAt(idAt);
+export async function identityFromToken(token: string, env: Bindings): Promise<Identity | null> {
+  // 1) Vérif locale (defense in depth).
+  const claims = await verifyAccessToken(token);
   if (!claims) return null;
-  const roles = Array.isArray(claims['roles']) ? (claims['roles'] as unknown[]).map(String) : [];
-  const email = String(claims['email'] ?? '');
 
-  // Admin = rôle IdP (admin / DAF scopé fees) — pas besoin d'un compte CRM.
-  if (roles.some(r => r === 'admin' || r === 'DAF')) {
-    return { id: 0, name: email || 'Admin', role: 'admin', claims };
+  const props   = (claims['properties'] && typeof claims['properties'] === 'object')
+    ? claims['properties'] as Record<string, unknown> : {};
+  const roles   = Array.isArray(props['roles']) ? (props['roles'] as unknown[]).map(String) : [];
+  const email   = String(props['email'] ?? '');
+  const isAdmin = roles.some(r => r === 'admin' || r === 'DAF');
+
+  // 2) Résolution crmuser via le CRM (source de vérité, auto-scopée au porteur).
+  const crm = await resolveCrmIdentity(token, env.CRM_BASE_URL);
+  if (crm && crm.id_crmuser) {
+    return {
+      id:     crm.id_crmuser,
+      name:   crm.user_name || email || `User ${crm.id_crmuser}`,
+      role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
+      claims: { ...claims, crmuser_id: crm.id_crmuser, id_affiliate: crm.id_affiliate, roles },
+    };
   }
 
-  // Sinon = bénéficiaire : crmuser_id (pivot du feed) + id_affiliate via le CRM.
-  const u = await resolveCrmUser(idAt, env.CRM_BASE_URL);
-  if (!u || !u.id_crmuser) return null;
-  return {
-    id:     u.id_crmuser,
-    name:   u.user_name || email || `User ${u.id_crmuser}`,
-    role:   'commercial',   // interne/affilié est résolu par le CRM via crmuser_id (feed unifié)
-    claims: { ...claims, crmuser_id: u.id_crmuser, id_affiliate: u.id_affiliate },
-  };
+  // Admin sans compte CRM (rare) : accepté via le rôle vérifié localement.
+  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', claims };
+
+  return null;   // token valide mais pas de compte CRM ⇒ pas d'accès
 }
 
 export async function authMiddleware(
   c: { req: { header: (k: string) => string | undefined }; env: Bindings; set: (k: string, v: unknown) => void; json: (b: unknown, s: number) => Response },
   next: () => Promise<void>,
 ): Promise<Response | void> {
-  // 1) SSO (si activé) : cookie `id_at` vérifié (JWKS). Présent ⇒ on s'y tient
-  //    (pas de fallback silencieux vers un token non vérifié si la session est
-  //    invalide). Le flag IDP_AUTH est un kill-switch : off ⇒ comportement actuel.
+  // 1) SSO (si activé) : access token Fees en Bearer, vérifié (JWKS). Présent ⇒ on
+  //    s'y tient (pas de fallback silencieux vers un token non vérifié). Le flag
+  //    IDP_AUTH est un kill-switch : off ⇒ comportement dev/Bearer actuel.
   if (c.env?.IDP_AUTH === 'true') {
-    const idAt = getCookie(c.req.header('Cookie'), 'id_at');
-    if (idAt) {
-      const identity = await identityFromIdAt(idAt, c.env);
+    const token = bearerFrom(c.req.header('Authorization'));
+    if (token) {
+      const identity = await identityFromToken(token, c.env);
       if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
       c.set('identity', identity);
       return await next();
@@ -139,7 +144,7 @@ export async function authMiddleware(
   }
 
   // 2) Transition/dev : identité de dev OU Bearer NON vérifié (à retirer une fois
-  //    le SSO `id_at` en place partout).
+  //    le SSO en place partout).
   const devRaw = c.env?.TEST_JWT ?? c.env?.COMMERCIAL_DEV_IDENTITY;
   const identity = resolveIdentity(c.req.header('Authorization'), devRaw);
   if (!identity) return c.json({ error: 'Non authentifié' }, 401) as Response;

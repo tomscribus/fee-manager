@@ -63,6 +63,10 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   app.use(authMiddleware);
   app.use(auditMiddleware(auditRepo));
 
+  // « Qui suis-je » : identité résolue par authMiddleware (id/name/role). Sert au
+  // front en mode SSO (le token Fees ne porte pas crmuser_id/role en clair).
+  app.get('/api/me', (c) => c.json(c.get('identity')));
+
   app.route('/api/rules',        rulesRouter(ruleRepo));
   app.route('/api/rule-sets',    ruleSetsRouter(ruleSetRepo));
   app.route('/api/commerciaux',  commerciauxRouter(crm));
