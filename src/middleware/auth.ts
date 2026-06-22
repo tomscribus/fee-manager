@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 
 export type Identity = {
   id:     number;
@@ -64,9 +64,21 @@ export function resolveIdentity(authHeader: string | undefined, devRaw?: string)
 
 const IDP_ISSUER   = 'https://id.groupeverlaine.com';
 const IDP_AUDIENCE = 'fees.groupeverlaine.com';
-let   idpJwks: ReturnType<typeof createRemoteJWKSet> | null = null;
-const getIdpJwks = () =>
-  (idpJwks ??= createRemoteJWKSet(new URL(`${IDP_ISSUER}/.well-known/jwks.json`)));
+
+// JWKS de l'IdP EMBARQUÉ : un Worker Cloudflare ne peut pas fetch
+// id.groupeverlaine.com (Worker → app edge même réseau Cloudflare → non-200), donc
+// pas de createRemoteJWKSet. Clé EC P-256 / ES256.
+// ⚠️ À METTRE À JOUR si l'IdP fait tourner sa clé (le `kid` change).
+const IDP_JWKS: JSONWebKeySet = {
+  keys: [{
+    kty: 'EC', crv: 'P-256',
+    x:   'LwnkhfQFCVIWELS4M82bnXYRHS4-WrC5SabyKU6tesE',
+    y:   'XML3_BBTykxhD_9Q4oWJleFP20sVHxJI5wNPn3QNeCs',
+    kid: '9f0a41a5-7386-4075-99a1-4b2859b60de9', use: 'sig', alg: 'ES256',
+  }],
+};
+let   idpJwks: ReturnType<typeof createLocalJWKSet> | null = null;
+const getIdpJwks = () => (idpJwks ??= createLocalJWKSet(IDP_JWKS));
 
 function bearerFrom(authHeader: string | undefined): string | null {
   if (!authHeader?.startsWith('Bearer ')) return null;
