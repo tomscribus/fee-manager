@@ -11,6 +11,7 @@ INSERT INTO rule_sets (id,name,enabled,created_at,updated_at,data_source_id) VAL
 INSERT INTO rule_sets (id,name,enabled,created_at,updated_at,data_source_id) VALUES (6,'ITE télévendeurs internes',1,'2026-06-16 10:43:15','2026-06-16 10:43:15',5);
 INSERT INTO rule_sets (id,name,enabled,created_at,updated_at,data_source_id) VALUES (7,'ITE crépi internes',1,'2026-06-16 11:28:00','2026-06-16 11:28:00',5);
 INSERT INTO rule_sets (id,name,enabled,created_at,updated_at,data_source_id) VALUES (8,'ITE Affilié',1,'2026-06-16 13:07:39','2026-06-16 13:07:39',5);
+INSERT INTO rule_sets (id,name,enabled,created_at,updated_at,data_source_id) VALUES (9,'ITE crépi affiliés — m² × prix × 10%',1,'2026-06-22 00:00:00','2026-06-22 00:00:00',5);
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (7,'Offre Groupe Verlaine',4,1,'2026-06-04 14:20:51','2026-06-14T09:00:01.218Z',4,'each_any_line');
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (9,'Offre Autonome',3,1,'2026-06-04 14:21:04','2026-06-11T08:28:00.625Z',4,'each_any_line');
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (11,'Offre Autonome +',2,1,'2026-06-04 14:21:17','2026-06-11T08:28:00.627Z',4,'each_any_line');
@@ -39,6 +40,7 @@ INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,co
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (51,'Zone: autre affilié ×0,6',6,1,'2026-06-16 13:13:06','2026-06-16 13:13:06',8,'each_any_line');
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (52,'Zone: ma zone par autre affilié ×0,4',6,1,'2026-06-16 13:13:06','2026-06-16 13:13:06',8,'each_any_line');
 INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (53,'Boost fixe: lead Mon agence +500',2,1,'2026-06-16 13:13:06','2026-06-16 13:13:06',8,'each_any_line');
+INSERT INTO rules (id,name,priority,enabled,created_at,updated_at,rule_set_id,condition_mode) VALUES (54,'ITE crépi affilié — m² × prix × 10%',10,1,'2026-06-22 00:00:00','2026-06-22 00:00:00',9,'each_any_line');
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (91,22,'field_contains','{"field":"lines.material_name","value":"Remise F&F"}',0,'and','deal',NULL);
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (92,22,'field_lte','{"field":"lines.unit_price_ht","value":"-500"}',1,'and','deal',NULL);
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (112,13,'field_eq','{"field":"affiliation_lead","value":"Groupe Verlaine"}',0,'and','deal',5);
@@ -80,6 +82,7 @@ INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (175,53,'field_eq','{"field":"affiliation_lead","value":"Mon agence"}',0,'and','deal',5);
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (176,20,'field_eq','{"field":"zone_type","value":"zone_autre_affilie"}',0,'and','deal',NULL);
 INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (177,21,'field_eq','{"field":"zone_type","value":"ma_zone_autre_affilie"}',0,'and','deal',NULL);
+INSERT INTO rule_conditions (id,rule_id,type,params,sort_order,logical_operator,scope,data_source_id) VALUES (178,54,'field_gt','{"field":"ite_crepi_m2","value":"0"}',0,'and','deal',5);
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (53,22,'modifier','{"kind":"modifier","operation":"subtract","value":200}','deal');
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (64,13,'modifier','{"kind":"modifier","operation":"multiply","value":1}','deal');
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (66,26,'modifier','{"kind":"modifier","operation":"multiply","value":0.4}','deal');
@@ -108,6 +111,7 @@ INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (104,52,'modi
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (105,53,'modifier','{"kind":"modifier","operation":"add","value":500}','deal');
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (106,20,'modifier','{"kind":"modifier","operation":"multiply","value":0.6}','deal');
 INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (107,21,'modifier','{"kind":"modifier","operation":"multiply","value":0.4}','deal');
+INSERT INTO rule_conclusions (id,rule_id,type,params,scope) VALUES (108,54,'formula','{"kind":"formula","base":{"kind":"field","field":"ite_crepi_m2"},"multipliers":[{"kind":"field","field":"ite_crepi_prix_ttc_m2"},{"kind":"fixed","amount":0.1}],"additions":[]}','deal');
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (12,4,'field_eq','{"field":"lines.operation_category","value":"PV"}',5,0,'and');
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (15,5,'field_eq','{"field":"lines.operation_category","value":"PV"}',5,1,'and');
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (16,6,'field_eq','{"field":"lines.operation_category","value":"ITE"}',5,0,'and');
@@ -118,3 +122,5 @@ INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (26,7,'field_eq','{"field":"feed_scope","value":"internal"}',5,1,'and');
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (27,5,'field_eq','{"field":"feed_scope","value":"affiliate"}',5,1,'and');
 INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (28,8,'field_eq','{"field":"feed_scope","value":"affiliate"}',5,1,'and');
+INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (29,9,'field_gte','{"field":"ite_crepi_prix_ttc_m2","value":"90"}',5,0,'and');
+INSERT INTO rule_set_conditions (id,rule_set_id,type,params,data_source_id,sort_order,logical_operator) VALUES (30,9,'field_eq','{"field":"feed_scope","value":"affiliate"}',5,1,'and');
