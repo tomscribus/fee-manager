@@ -4,6 +4,15 @@ compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 tsconfig = "tsconfig.worker.json"
 
+# Origines front AUTORISÉES par le CORS (with credentials → ACAO = origine exacte,
+# jamais `*`). Lister TOUTES les origines réelles du front (séparées par virgule).
+# localhost:5173 est déjà ajouté en dur côté worker.ts.
+[vars]
+FRONTEND_URL = "https://payments.groupeverlaine.com,https://fees.groupeverlaine.com"
+# Kill-switch SSO : "true" active la vérif du cookie `id_at` ; sinon comportement
+# actuel (dev/Bearer). Repasser à "false" + redeploy = rollback instantané.
+IDP_AUTH = "true"
+
 [dev]
 port = 3000
 
