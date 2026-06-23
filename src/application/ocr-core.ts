@@ -19,7 +19,9 @@ export type OcrResult = {
 
 // Lignes ATTENDUES (depuis le relevé) à retrouver dans la facture.
 export type ExpectedLine = { label: string; amountHt: number };
-export type Expected     = { totalHt: number; lines: ExpectedLine[] };
+// vatEligible (défaut true) : false = payé non assujetti (franchise 293 B) → sa
+// facture est en HT seul (ni TVA ni TTC) → on NE vérifie PAS le total TTC.
+export type Expected     = { totalHt: number; lines: ExpectedLine[]; vatEligible?: boolean };
 
 const TOLERANCE = 0.10;
 const TVA_RATE  = 1.20;
@@ -68,8 +70,7 @@ export function parseTotals(text: string): InvoiceTotals {
 export function analyzeText(text: string, expected: Expected): OcrResult {
   const inv  = parseTotals(text);
   const disc: string[] = [];
-  const expHt  = round2(expected.totalHt);
-  const expTtc = round2(expected.totalHt * TVA_RATE);
+  const expHt = round2(expected.totalHt);
 
   if (inv.totalHt === null) {
     disc.push('Total HT non trouvé dans la facture');
@@ -77,10 +78,15 @@ export function analyzeText(text: string, expected: Expected): OcrResult {
     disc.push(`Total HT : facture ${eur(inv.totalHt)} € ≠ attendu ${eur(expHt)} €`);
   }
 
-  if (inv.totalTtc === null) {
-    disc.push('Total TTC non trouvé dans la facture');
-  } else if (Math.abs(inv.totalTtc - expTtc) > TOLERANCE) {
-    disc.push(`Total TTC : facture ${eur(inv.totalTtc)} € ≠ attendu ${eur(expTtc)} €`);
+  // TTC vérifié uniquement si le payé est assujetti à la TVA. Un non-assujetti
+  // (293 B) facture en HT seul → pas de ligne TTC à exiger.
+  if (expected.vatEligible !== false) {
+    const expTtc = round2(expected.totalHt * TVA_RATE);
+    if (inv.totalTtc === null) {
+      disc.push('Total TTC non trouvé dans la facture');
+    } else if (Math.abs(inv.totalTtc - expTtc) > TOLERANCE) {
+      disc.push(`Total TTC : facture ${eur(inv.totalTtc)} € ≠ attendu ${eur(expTtc)} €`);
+    }
   }
 
   // Vérification LIGNE À LIGNE. On ignore les lignes de totaux (total/TVA/TTC) ;

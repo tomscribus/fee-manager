@@ -8,6 +8,7 @@ import { fetchEstimateItems, estimateItemsByProject } from '../application/estim
 import { enrichItems } from '../application/enrich';
 import type { HonoEnv } from '../middleware/auth';
 import type { CrmClient } from '../infrastructure/crm-client';
+import type { BillingRepository } from '../infrastructure/db/billing-repository';
 
 export type InvoiceBackend = {
   store(id: number, file: File): Promise<string>;
@@ -40,7 +41,7 @@ async function loadOwnedStatement(
   return statement;
 }
 
-export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend) {
+export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend, billingRepo: BillingRepository) {
   const router = new Hono<HonoEnv>();
 
   // ── Identity ──────────────────────────────────────────────────────────────
@@ -282,9 +283,13 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     const storedPath = await invoiceBackend.store(loaded.id, file);
     // Lignes attendues = celles du relevé : chaque ligne doit être reproduite
     // dans la facture (montant strict + libellé présent), en plus des totaux.
+    // vatEligible (depuis les infos de facturation du payé) : un non-assujetti
+    // (293 B) facture en HT seul → on n'exige pas de TTC. Défaut = assujetti.
+    const billing = await billingRepo.findByCrmuser(loaded.commercialId);
     const expected = {
-      totalHt: loaded.total,
-      lines:   loaded.items.map(it => ({ label: it.label, amountHt: it.amount })),
+      totalHt:     loaded.total,
+      lines:       loaded.items.map(it => ({ label: it.label, amountHt: it.amount })),
+      vatEligible: billing?.vatEligible ?? true,
     };
     const ocr = await invoiceBackend.analyze(storedPath, expected);
     if (!ocr.match) {

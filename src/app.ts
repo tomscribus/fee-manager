@@ -73,7 +73,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   app.route('/api/rules',        rulesRouter(ruleRepo));
   app.route('/api/rule-sets',    ruleSetsRouter(ruleSetRepo));
   app.route('/api/commerciaux',  commerciauxRouter(crm));
-  app.route('/api/statements',   statementsRouter(statementSvc, crm, invoiceBackend));
+  app.route('/api/statements',   statementsRouter(statementSvc, crm, invoiceBackend, billingRepo));
   app.route('/api/commissions',  commissionsRouter(statementSvc));
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
   app.route('/api/audit',        auditRouter(auditRepo));
