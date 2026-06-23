@@ -7,7 +7,7 @@ import { RuleSetRepository } from './infrastructure/db/rule-set-repository';
 import { StatementRepository } from './infrastructure/db/statement-repository';
 import { DataSourceRepository } from './infrastructure/db/data-source-repository';
 import { AuditRepository } from './infrastructure/db/audit-repository';
-import { PayeeRepository } from './infrastructure/db/payee-repository';
+import { BillingRepository } from './infrastructure/db/billing-repository';
 import { CommissionEngine } from './application/commission-engine';
 import { StatementService } from './application/statement-service';
 import { IntrospectionService } from './application/introspection-service';
@@ -19,7 +19,7 @@ import { commerciauxRouter } from './routes/commerciaux';
 import { statementsRouter, type InvoiceBackend } from './routes/statements';
 import { dataSourcesRouter } from './routes/datasources';
 import { auditRouter } from './routes/audit';
-import { payeesRouter } from './routes/payees';
+import { billingRouter } from './routes/billing';
 import { authMiddleware, type HonoEnv } from './middleware/auth';
 import { auditMiddleware } from './middleware/audit';
 
@@ -39,7 +39,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   const statementRepo  = new StatementRepository(db);
   const dataSourceRepo = new DataSourceRepository(db);
   const auditRepo      = new AuditRepository(db);
-  const payeeRepo      = new PayeeRepository(db);
+  const billingRepo    = new BillingRepository(db);
   const engine         = new CommissionEngine(ruleRepo, ruleSetRepo, crm);
   const statementSvc   = new StatementService(statementRepo, dataSourceRepo, engine);
   const introspection  = new IntrospectionService(crm.baseUrl, crm.apiToken);
@@ -77,7 +77,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   app.route('/api/commissions',  commissionsRouter(statementSvc));
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
   app.route('/api/audit',        auditRouter(auditRepo));
-  app.route('/api/payees',       payeesRouter(payeeRepo, crm));
+  app.route('/api/billing',      billingRouter(billingRepo));
 
   return app;
 }

@@ -166,12 +166,12 @@ export const commissionStatements = sqliteTable("commission_statements", {
     .default(sql`(datetime('now'))`),
 });
 
-// Métadonnées de paiement par payé (commercial/affilié), keyées sur le crmuser_id
-// (le pivot des relevés). IBAN stocké en clair MAIS jamais exposé dans l'audit
-// (le champ `iban` est rédigé par auditMiddleware). vat_eligible : le payé
-// facture-t-il la TVA (false = non assujetti / 293B → facture HT seule, impacte
-// l'OCR et l'appel à facture).
-export const payeeMetadata = sqliteTable("payee_metadata", {
+// Infos de facturation, renseignées par le commercial/affilié LUI-MÊME dans son
+// espace (self-service), keyées sur son crmuser_id (le pivot des relevés). IBAN
+// stocké en clair MAIS jamais exposé dans l'audit (le champ `iban` est rédigé par
+// auditMiddleware). vat_eligible : l'user facture-t-il la TVA (false = non
+// assujetti / 293B → facture HT seule, impacte l'OCR et l'appel à facture).
+export const billingInfo = sqliteTable("billing_info", {
   crmuserId:   integer("crmuser_id").primaryKey(),
   idAffiliate: integer("id_affiliate").notNull().default(0),
   vatEligible: integer("vat_eligible", { mode: "boolean" }).notNull().default(true),
