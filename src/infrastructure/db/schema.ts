@@ -166,6 +166,20 @@ export const commissionStatements = sqliteTable("commission_statements", {
     .default(sql`(datetime('now'))`),
 });
 
+// Métadonnées de paiement par payé (commercial/affilié), keyées sur le crmuser_id
+// (le pivot des relevés). IBAN stocké en clair MAIS jamais exposé dans l'audit
+// (le champ `iban` est rédigé par auditMiddleware). vat_eligible : le payé
+// facture-t-il la TVA (false = non assujetti / 293B → facture HT seule, impacte
+// l'OCR et l'appel à facture).
+export const payeeMetadata = sqliteTable("payee_metadata", {
+  crmuserId:   integer("crmuser_id").primaryKey(),
+  idAffiliate: integer("id_affiliate").notNull().default(0),
+  vatEligible: integer("vat_eligible", { mode: "boolean" }).notNull().default(true),
+  iban:        text("iban"),
+  updatedAt:   text("updated_at").notNull().default(sql`(datetime('now'))`),
+  updatedBy:   text("updated_by"),
+});
+
 export type RulesDetailEntry = {
   ruleId: number;
   ruleName: string;

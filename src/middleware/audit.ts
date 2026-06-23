@@ -10,6 +10,19 @@ function parseEntity(path: string): { entityType: string | null; entityId: numbe
   return { entityType: m?.[1] ?? null, entityId: m?.[2] ? Number(m[2]) : null };
 }
 
+// Champs sensibles (RGPD/financier) jamais persistés en clair dans l'audit.
+const REDACT_KEYS = new Set(['iban', 'rib', 'bic']);
+function redact(v: unknown): unknown {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) {
+      out[k] = REDACT_KEYS.has(k.toLowerCase()) && val ? '«redacted»' : val;
+    }
+    return out;
+  }
+  return v;
+}
+
 // Records every successful mutating request to the audit trail. Runs after the
 // handler; the write is fire-and-forget (waitUntil) so it never adds latency.
 export function auditMiddleware(auditRepo: AuditRepository) {
@@ -22,7 +35,7 @@ export function auditMiddleware(auditRepo: AuditRepository) {
 
     let payload: unknown;
     if ((c.req.header('content-type') ?? '').includes('application/json')) {
-      try { payload = await c.req.json(); } catch { /* unparseable / already-consumed body */ }
+      try { payload = redact(await c.req.json()); } catch { /* unparseable / already-consumed body */ }
     }
 
     const { entityType, entityId } = parseEntity(c.req.path);
