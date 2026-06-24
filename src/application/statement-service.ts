@@ -134,6 +134,11 @@ export class StatementService {
     return this.statementRepo.editFeeItem(statementId, itemId, amount, comment);
   }
 
+  // Coche « lu/vérifié » sur une ligne (aide à la revue admin).
+  setFeeItemReviewed(statementId: number, itemId: number, reviewed: boolean) {
+    return this.statementRepo.setFeeItemReviewed(statementId, itemId, reviewed);
+  }
+
   // ── Commissions ledger (admin) ───────────────────────────────────────────────
 
   // Pending commissions for a person = live items NOT yet on any statement

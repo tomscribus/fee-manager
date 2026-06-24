@@ -251,6 +251,21 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     },
   );
 
+  // Aide à la revue admin : coche « lu/vérifié » sur une ligne (indicatif, n'affecte
+  // ni le montant ni le total).
+  router.patch(
+    '/:id/fee-items/:itemId/reviewed',
+    zValidator('json', z.object({ reviewed: z.boolean() })),
+    async (c) => {
+      const denied = requireAdmin(c);
+      if (denied) return denied;
+      const { reviewed } = c.req.valid('json');
+      const item = await service.setFeeItemReviewed(Number(c.req.param('id')), Number(c.req.param('itemId')), reviewed);
+      if (!item) return c.json({ error: 'Not found' }, 404);
+      return c.json(item, 200);
+    },
+  );
+
   // ── Invoice ──────────────────────────────────────────────────────────────
 
   // Sert le fichier facture stocké (admin ou propriétaire du relevé).

@@ -224,6 +224,9 @@ export const feeItems = sqliteTable("fee_items", {
   contactId: integer("contact_id"),
   contactName: text("contact_name"),
   categories: text("categories", { mode: "json" }).$type<string[]>(),
+  // Aide à la revue admin : coche « lu/vérifié » posée pendant la validation du
+  // relevé (purement indicatif, n'impacte pas le calcul).
+  reviewed: integer("reviewed", { mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

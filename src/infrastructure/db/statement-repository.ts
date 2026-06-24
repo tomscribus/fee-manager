@@ -143,6 +143,16 @@ export class StatementRepository {
   // Admin edits a fee line: overrides the amount and records the justification,
   // keeping the original engine value (set on creation) intact. Scoped to the
   // statement so an itemId from ANOTHER statement can't be touched via a crafted URL.
+  // Coche « lu/vérifié » (aide à la revue admin). N'affecte pas le total.
+  async setFeeItemReviewed(statementId: number, itemId: number, reviewed: boolean): Promise<FeeItem | null> {
+    const [item] = await this.db
+      .update(feeItems)
+      .set({ reviewed })
+      .where(and(eq(feeItems.id, itemId), eq(feeItems.statementId, statementId)))
+      .returning();
+    return item ?? null;
+  }
+
   async editFeeItem(statementId: number, itemId: number, amount: number, comment: string): Promise<FeeItem | null> {
     const [item] = await this.db
       .update(feeItems)
