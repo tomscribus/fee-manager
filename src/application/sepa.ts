@@ -1,0 +1,58 @@
+// Génération d'un virement SEPA de masse au format ISO 20022 pain.001.001.03
+// (Customer Credit Transfer Initiation). Le fichier est déposé sur le portail de
+// la banque, qui exécute les virements. Aucun appel réseau ici : pure génération.
+
+export type SepaDebtor  = { name: string; iban: string; bic: string };
+export type SepaPayment = { name: string; iban: string; amount: number; remittance: string };
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+const amt = (n: number) => n.toFixed(2);
+// IBAN/BIC : on retire les espaces et on majuscule (la banque refuse sinon).
+const cleanIban = (s: string) => s.replace(/\s+/g, '').toUpperCase();
+
+export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): string {
+  const now      = new Date();
+  const stamp    = now.getTime();
+  const msgId    = `FEEMGR-${stamp}`;
+  const created  = now.toISOString().slice(0, 19);
+  const execDate = now.toISOString().slice(0, 10);
+  const total    = payments.reduce((s, p) => s + p.amount, 0);
+  const nbTx     = payments.length;
+
+  const txs = payments.map((p, i) => `
+      <CdtTrfTxInf>
+        <PmtId><EndToEndId>FEEMGR-${stamp}-${i + 1}</EndToEndId></PmtId>
+        <Amt><InstdAmt Ccy="EUR">${amt(p.amount)}</InstdAmt></Amt>
+        <Cdtr><Nm>${esc(p.name)}</Nm></Cdtr>
+        <CdtrAcct><Id><IBAN>${cleanIban(p.iban)}</IBAN></Id></CdtrAcct>
+        <RmtInf><Ustrd>${esc(p.remittance)}</Ustrd></RmtInf>
+      </CdtTrfTxInf>`).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>${msgId}</MsgId>
+      <CreDtTm>${created}</CreDtTm>
+      <NbOfTxs>${nbTx}</NbOfTxs>
+      <CtrlSum>${amt(total)}</CtrlSum>
+      <InitgPty><Nm>${esc(debtor.name)}</Nm></InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>${msgId}</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>${nbTx}</NbOfTxs>
+      <CtrlSum>${amt(total)}</CtrlSum>
+      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>
+      <ReqdExctnDt>${execDate}</ReqdExctnDt>
+      <Dbtr><Nm>${esc(debtor.name)}</Nm></Dbtr>
+      <DbtrAcct><Id><IBAN>${cleanIban(debtor.iban)}</IBAN></Id></DbtrAcct>
+      <DbtrAgt><FinInstnId><BIC>${cleanIban(debtor.bic)}</BIC></FinInstnId></DbtrAgt>
+      <ChrgBr>SLEV</ChrgBr>${txs}
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>`;
+}

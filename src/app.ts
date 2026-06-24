@@ -20,6 +20,8 @@ import { statementsRouter, type InvoiceBackend } from './routes/statements';
 import { dataSourcesRouter } from './routes/datasources';
 import { auditRouter } from './routes/audit';
 import { billingRouter } from './routes/billing';
+import { paymentsRouter } from './routes/payments';
+import type { SepaDebtor } from './application/sepa';
 import { authMiddleware, type HonoEnv } from './middleware/auth';
 import { auditMiddleware } from './middleware/audit';
 
@@ -28,12 +30,13 @@ export type AppDeps = {
   crm:            CrmClient;
   invoiceBackend: InvoiceBackend;
   corsOrigins?:   string[];
+  company?:       SepaDebtor;   // compte débiteur entreprise pour le SEPA
 };
 
 // Wires the dependency graph and mounts the routes. Both entrypoints (the
 // Cloudflare Worker and the local bun server) only differ by their db, CRM,
 // invoice backend and CORS — everything else lives here.
-export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
+export function buildApp({ db, crm, invoiceBackend, corsOrigins, company }: AppDeps) {
   const ruleRepo       = new RuleRepository(db);
   const ruleSetRepo    = new RuleSetRepository(db);
   const statementRepo  = new StatementRepository(db);
@@ -78,6 +81,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins }: AppDeps) {
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
   app.route('/api/audit',        auditRouter(auditRepo));
   app.route('/api/billing',      billingRouter(billingRepo));
+  app.route('/api/payments',     paymentsRouter(statementSvc, billingRepo, company ?? { name: '', iban: '', bic: '' }));
 
   return app;
 }

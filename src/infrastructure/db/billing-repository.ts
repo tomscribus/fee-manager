@@ -21,6 +21,10 @@ export type UpsertBillingInput = {
 export class BillingRepository {
   constructor(private readonly db: Db) {}
 
+  async findAll(): Promise<BillingInfo[]> {
+    return (await this.db.select().from(billingInfo)) as BillingInfo[];
+  }
+
   async findByCrmuser(crmuserId: number): Promise<BillingInfo | null> {
     const rows = await this.db
       .select()

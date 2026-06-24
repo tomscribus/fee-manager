@@ -1,0 +1,100 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { zValidator } from '@hono/zod-validator';
+import type { HonoEnv } from '../middleware/auth';
+import type { StatementService } from '../application/statement-service';
+import type { BillingRepository } from '../infrastructure/db/billing-repository';
+import { buildSepaXml, type SepaDebtor, type SepaPayment } from '../application/sepa';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+type PayableRow = {
+  id: number; commercialId: number; commercialName: string;
+  totalHt: number; vatEligible: boolean; amount: number; iban: string | null;
+};
+
+// Paiement des commissions. Réservé au DAF (SoD : seul habilité à déclencher les
+// virements). Flux : relevés `accepted` → fichier SEPA pain.001 → marquer `paid`.
+export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor) {
+  const router = new Hono<HonoEnv>();
+
+  router.use('*', async (c, next) => {
+    if (!c.get('identity')?.canPay) return c.json({ error: 'Réservé au rôle DAF' }, 403);
+    return next();
+  });
+
+  // Relevés acceptés → lignes payables (montant = TTC si assujetti, sinon HT).
+  async function payableRows(): Promise<PayableRow[]> {
+    const accepted = (await service.findAll()).filter(s => s.status === 'accepted');
+    const billing  = new Map((await billingRepo.findAll()).map(b => [b.crmuserId, b]));
+    return accepted.map(s => {
+      const vat = billing.get(s.commercialId)?.vatEligible ?? true;
+      return {
+        id:             s.id,
+        commercialId:   s.commercialId,
+        commercialName: s.commercialName,
+        totalHt:        s.total,
+        vatEligible:    vat,
+        amount:         round2(vat ? s.total * 1.2 : s.total),
+        iban:           billing.get(s.commercialId)?.iban ?? null,
+      };
+    });
+  }
+
+  // Liste « à payer » (IBAN masqué). Les payés sans IBAN sont signalés.
+  router.get('/pending', async (c) => {
+    const rows = await payableRows();
+    return c.json({
+      company: { name: company.name, configured: !!company.iban },
+      data: rows.map(r => ({
+        id: r.id, commercial_id: r.commercialId, commercial_name: r.commercialName,
+        total_ht: r.totalHt, vat_eligible: r.vatEligible, amount: r.amount,
+        iban_last4: r.iban ? r.iban.slice(-4) : null, has_iban: !!r.iban,
+      })),
+    });
+  });
+
+  const idsSchema = z.object({ statementIds: z.array(z.number().int().positive()).min(1) });
+
+  // Génère le fichier SEPA pour les relevés sélectionnés (tous doivent avoir un IBAN).
+  router.post('/sepa', zValidator('json', idsSchema), async (c) => {
+    if (!company.iban || !company.bic) {
+      return c.json({ error: "Compte débiteur de l'entreprise non configuré (COMPANY_IBAN/BIC)" }, 503);
+    }
+    const ids  = new Set(c.req.valid('json').statementIds);
+    const rows = (await payableRows()).filter(r => ids.has(r.id));
+    if (rows.length === 0) return c.json({ error: 'Aucun relevé accepté correspondant' }, 400);
+    const missing = rows.filter(r => !r.iban);
+    if (missing.length) return c.json({ error: 'IBAN manquant', payees: missing.map(m => m.commercialName) }, 400);
+
+    const payments: SepaPayment[] = rows.map(r => ({
+      name:       r.commercialName,
+      iban:       r.iban as string,
+      amount:     r.amount,
+      remittance: `Commission releve ${r.id}`,
+    }));
+    const xml = buildSepaXml(company, payments);
+    return new Response(xml, {
+      status: 200,
+      headers: {
+        'Content-Type':        'application/xml; charset=utf-8',
+        'Content-Disposition': `attachment; filename="virements-commissions-${Date.now()}.xml"`,
+      },
+    });
+  });
+
+  // Marque les relevés sélectionnés comme payés (accepted → paid, facture requise).
+  router.post('/mark-paid', zValidator('json', idsSchema), async (c) => {
+    let paid = 0;
+    for (const id of c.req.valid('json').statementIds) {
+      const st = await service.findById(id);
+      if (st && st.status === 'accepted' && st.invoicePath) {
+        await service.updateStatus(id, 'paid');
+        paid++;
+      }
+    }
+    return c.json({ ok: true, paid });
+  });
+
+  return router;
+}

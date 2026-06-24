@@ -63,6 +63,7 @@ function createApp(env: Bindings) {
     crm,
     invoiceBackend: makeInvoiceBackend(env.BUCKET as R2Bucket | undefined, env.AI as Ai | undefined),
     corsOrigins,
+    company: { name: env.COMPANY_NAME ?? '', iban: env.COMPANY_IBAN ?? '', bic: env.COMPANY_BIC ?? '' },
   });
 }
 

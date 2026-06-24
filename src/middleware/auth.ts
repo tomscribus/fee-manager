@@ -4,6 +4,7 @@ export type Identity = {
   id:     number;
   name:   string;
   role:   string;
+  canPay: boolean;   // rôle DAF : seul habilité à déclencher les paiements (SoD)
   claims: Record<string, unknown>;
 };
 
@@ -17,6 +18,9 @@ export type Bindings = {
   CRM_API_TOKEN:             string;
   FRONTEND_URL?:             string;
   IDP_AUTH?:                 string;   // 'true' ⇒ active la vérif SSO `id_at` (kill-switch)
+  COMPANY_NAME?:             string;   // compte débiteur entreprise (fichier SEPA)
+  COMPANY_IBAN?:             string;
+  COMPANY_BIC?:              string;
 };
 
 export type HonoEnv = {
@@ -38,10 +42,12 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
 function claimsToIdentity(claims: Record<string, unknown>): Identity | null {
   const id = Number(claims['crmuser_id'] ?? claims['id'] ?? 0);
   if (!id) return null;
+  const roles = Array.isArray(claims['roles']) ? (claims['roles'] as unknown[]).map(String) : [];
   return {
     id,
     name:   String(claims['name'] ?? claims['user_name'] ?? `User ${id}`),
     role:   String(claims['role'] ?? 'commercial'),
+    canPay: claims['canPay'] === true || roles.includes('DAF'),
     claims,
   };
 }
@@ -137,6 +143,7 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
   const roles   = Array.isArray(props['roles']) ? (props['roles'] as unknown[]).map(String) : [];
   const email   = String(props['email'] ?? '');
   const isAdmin = roles.some(r => r === 'admin' || r === 'DAF');
+  const canPay  = roles.includes('DAF');   // SoD : seul le DAF déclenche les paiements
 
   // 2) Résolution crmuser via le CRM (source de vérité, auto-scopée au porteur).
   const crm = await resolveCrmIdentity(token, env.CRM_BASE_URL);
@@ -145,12 +152,13 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
       id:     crm.id_crmuser,
       name:   crm.user_name || email || `User ${crm.id_crmuser}`,
       role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
+      canPay,
       claims: { ...claims, crmuser_id: crm.id_crmuser, id_affiliate: crm.id_affiliate, roles },
     };
   }
 
   // Admin sans compte CRM (rare) : accepté via le rôle vérifié localement.
-  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', claims };
+  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, claims };
 
   return null;   // token valide mais pas de compte CRM ⇒ pas d'accès
 }

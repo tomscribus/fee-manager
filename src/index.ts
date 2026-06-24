@@ -26,7 +26,10 @@ const bunInvoiceBackend: InvoiceBackend = {
 };
 
 const crm = new CrmClient(process.env.CRM_BASE_URL ?? '', process.env.CRM_API_TOKEN ?? '');
-const app = buildApp({ db, crm, invoiceBackend: bunInvoiceBackend });
+const app = buildApp({
+  db, crm, invoiceBackend: bunInvoiceBackend,
+  company: { name: process.env.COMPANY_NAME ?? '', iban: process.env.COMPANY_IBAN ?? '', bic: process.env.COMPANY_BIC ?? '' },
+});
 
 export default {
   port: 3000,
