@@ -10,6 +10,7 @@
     "worker:deploy": "wrangler deploy",
     "d1:migrate:local": "wrangler d1 migrations apply fee-manager --local",
     "d1:migrate:prod": "wrangler d1 migrations apply fee-manager",
+    "db:migrate:bun": "bun run scripts/migrate-local.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
