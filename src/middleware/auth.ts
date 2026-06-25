@@ -142,14 +142,40 @@ async function verifyAccessToken(token: string, crmBaseUrl: string): Promise<Rec
 // Résolution crmuser_id + id_affiliate via `/identity` du CRM (auto-scopé : renvoie
 // l'identité DU PORTEUR du token). Le CRM est la source de vérité (email→iso_crmusers).
 type CrmIdentity = { id_crmuser: number; user_name: string; id_affiliate: number; roles?: string[] };
-async function resolveCrmIdentity(token: string, crmBaseUrl: string): Promise<CrmIdentity | null> {
+
+// Cache par-isolate de la résolution `/identity`, keyé par token (comme le cache
+// JWKS). Sinon le CRM est appelé à CHAQUE requête → latence + dépendance dure (un
+// blip CRM = 401 pour tous les commerciaux). On ne cache QUE les succès : un échec
+// n'est pas mémorisé (on retente). TTL court → un compte désactivé est recoupé vite.
+const IDENTITY_TTL_MS = 5 * 60_000;
+const identityCache = new Map<string, { value: CrmIdentity; exp: number }>();
+export function clearIdentityCache(): void { identityCache.clear(); }   // pour les tests
+
+// CRM injoignable (5xx / réseau / timeout) — distinct de « pas d'identité ». Permet
+// au middleware de renvoyer 503 (et non 401) : token valide, c'est le CRM qui est down.
+export class CrmUnavailableError extends Error {}
+
+// 'ok' : CRM joignable (identity = l'identité, ou null si pas de compte / 4xx).
+// 'unavailable' : CRM injoignable → 503.
+export type CrmResolve = { status: 'ok'; identity: CrmIdentity | null } | { status: 'unavailable' };
+
+export async function resolveCrmIdentity(token: string, crmBaseUrl: string): Promise<CrmResolve> {
+  const now = Date.now();
+  const hit = identityCache.get(token);
+  if (hit && hit.exp > now) return { status: 'ok', identity: hit.value };
   try {
     const res = await fetch(`${crmBaseUrl}/identity`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) return null;
+    if (res.status >= 500) return { status: 'unavailable' };   // CRM en erreur → 503
+    if (!res.ok)           return { status: 'ok', identity: null };   // 4xx : pas d'accès → 401
     const body = await res.json() as { data?: CrmIdentity };
-    return body.data ?? null;
+    const id = body.data ?? null;
+    if (id) {
+      if (identityCache.size >= 1000) identityCache.clear();   // borne mémoire (par-isolate)
+      identityCache.set(token, { value: id, exp: now + IDENTITY_TTL_MS });
+    }
+    return { status: 'ok', identity: id };
   } catch {
-    return null;
+    return { status: 'unavailable' };   // réseau / timeout → CRM down → 503
   }
 }
 
@@ -168,13 +194,22 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
 
   // 2) Résolution crmuser via le CRM (source de vérité, auto-scopée au porteur).
   const crm = await resolveCrmIdentity(token, env.CRM_BASE_URL);
-  if (crm && crm.id_crmuser) {
+
+  // CRM injoignable : l'admin (rôle vérifié localement) passe sans le CRM ; le
+  // commercial a besoin du crmuser → 503 (token valide, c'est le CRM qui est down).
+  if (crm.status === 'unavailable') {
+    if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, scope, claims };
+    throw new CrmUnavailableError();
+  }
+
+  const ci = crm.identity;
+  if (ci && ci.id_crmuser) {
     return {
-      id:     crm.id_crmuser,
-      name:   crm.user_name || email || `User ${crm.id_crmuser}`,
+      id:     ci.id_crmuser,
+      name:   ci.user_name || email || `User ${ci.id_crmuser}`,
       role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
       canPay, scope,
-      claims: { ...claims, crmuser_id: crm.id_crmuser, id_affiliate: crm.id_affiliate, roles },
+      claims: { ...claims, crmuser_id: ci.id_crmuser, id_affiliate: ci.id_affiliate, roles },
     };
   }
 
@@ -201,10 +236,17 @@ export async function authMiddleware(
         const dev = resolveIdentity(`Bearer ${token}`);
         if (dev) { c.set('identity', dev); return await next(); }
       }
-      const identity = await identityFromToken(token, c.env);
-      if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
-      c.set('identity', identity);
-      return await next();
+      try {
+        const identity = await identityFromToken(token, c.env);
+        if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
+        c.set('identity', identity);
+        return await next();
+      } catch (e) {
+        // CRM indispo : 503 (et non 401) → le front ne tente PAS un refresh inutile.
+        if (e instanceof CrmUnavailableError)
+          return c.json({ error: 'Service temporairement indisponible (CRM)' }, 503) as Response;
+        throw e;
+      }
     }
   }
 
