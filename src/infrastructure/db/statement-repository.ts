@@ -1,5 +1,6 @@
 import { eq, inArray, and, gte, lte, desc, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './client';
+import { deleteById } from './repo-helpers';
 import { commissionStatements, feeItems, type RulesDetailEntry } from './schema';
 
 export type StatementStatus = 'generated' | 'validated' | 'contested' | 'accepted' | 'paid';
@@ -319,10 +320,6 @@ export class StatementRepository {
   }
 
   async delete(id: number): Promise<boolean> {
-    const deleted = await this.db
-      .delete(commissionStatements)
-      .where(eq(commissionStatements.id, id))
-      .returning({ id: commissionStatements.id });
-    return deleted.length > 0;
+    return deleteById(this.db, commissionStatements, commissionStatements.id, id);
   }
 }

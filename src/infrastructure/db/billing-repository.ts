@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "./client";
+import { pickDefined } from "./repo-helpers";
 import { billingInfo } from "./schema";
 
 export type BillingInfo = {
@@ -43,9 +44,7 @@ export class BillingRepository {
     const cols = {
       idAffiliate: input.idAffiliate ?? 0,
       vatEligible: input.vatEligible,
-      ...(input.iban        !== undefined ? { iban:        input.iban }        : {}),
-      ...(input.bic         !== undefined ? { bic:         input.bic }         : {}),
-      ...(input.billingName !== undefined ? { billingName: input.billingName } : {}),
+      ...pickDefined(input, ['iban', 'bic', 'billingName']),
       updatedAt:   now,
       updatedBy:   input.updatedBy ?? null,
     };

@@ -1,5 +1,6 @@
 import { eq, asc } from "drizzle-orm";
 import type { Db } from "./client";
+import { deleteById, pickDefined } from "./repo-helpers";
 import { dataSources } from "./schema";
 import type { DataSourceProperty, RoleFilter } from "../../domain/rule";
 
@@ -68,14 +69,7 @@ export class DataSourceRepository {
     const [row] = await this.db
       .update(dataSources)
       .set({
-        ...(input.name !== undefined && { name: input.name }),
-        ...(input.url !== undefined && { url: input.url }),
-        ...(input.method !== undefined && { method: input.method }),
-        ...(input.headers !== undefined && { headers: input.headers }),
-        ...(input.properties !== undefined && { properties: input.properties }),
-        ...(input.roleFilters !== undefined && {
-          roleFilters: input.roleFilters,
-        }),
+        ...pickDefined(input, ['name', 'url', 'method', 'headers', 'properties', 'roleFilters']),
         updatedAt: new Date().toISOString(),
       })
       .where(eq(dataSources.id, id))
@@ -84,11 +78,7 @@ export class DataSourceRepository {
   }
 
   async delete(id: number): Promise<boolean> {
-    const deleted = await this.db
-      .delete(dataSources)
-      .where(eq(dataSources.id, id))
-      .returning({ id: dataSources.id });
-    return deleted.length > 0;
+    return deleteById(this.db, dataSources, dataSources.id, id);
   }
 
   private toDto(row: typeof dataSources.$inferSelect): DataSource {

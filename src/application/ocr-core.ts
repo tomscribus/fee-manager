@@ -3,6 +3,8 @@
 // Workers AI `toMarkdown`). Only the TEXT EXTRACTION differs per environment;
 // the parsing + conformity logic lives here.
 
+import { round2, TVA_RATE } from "../lib/money";
+
 export type InvoiceTotals = {
   totalHt:  number | null;
   tva:      number | null;
@@ -24,9 +26,6 @@ export type ExpectedLine = { label: string; amountHt: number };
 export type Expected     = { totalHt: number; lines: ExpectedLine[]; vatEligible?: boolean };
 
 const TOLERANCE = 0.10;
-const TVA_RATE  = 1.20;
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // Arrondi 2 décimales, format « 14799,14 » (évite les 14799.137999999999).
 function eur(n: number): string {

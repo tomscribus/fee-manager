@@ -1,6 +1,7 @@
 import { eq, and, asc, type InferSelectModel } from "drizzle-orm";
 import type { Db } from "./client";
 import { runAtomic } from "./atomic";
+import { deleteById, pickDefined } from "./repo-helpers";
 import { ruleSets, ruleSetConditions } from "./schema";
 import type { RuleSet, Condition } from "../../domain/rule";
 
@@ -63,11 +64,7 @@ export class RuleSetRepository {
           tx
             .update(ruleSets)
             .set({
-              ...(input.name !== undefined && { name: input.name }),
-              ...(input.enabled !== undefined && { enabled: input.enabled }),
-              ...(input.dataSourceId !== undefined && {
-                dataSourceId: input.dataSourceId,
-              }),
+              ...pickDefined(input, ['name', 'enabled', 'dataSourceId']),
               updatedAt: new Date().toISOString(),
             })
             .where(eq(ruleSets.id, id)),
@@ -102,11 +99,7 @@ export class RuleSetRepository {
   }
 
   async delete(id: number): Promise<boolean> {
-    const deleted = await this.db
-      .delete(ruleSets)
-      .where(eq(ruleSets.id, id))
-      .returning({ id: ruleSets.id });
-    return deleted.length > 0;
+    return deleteById(this.db, ruleSets, ruleSets.id, id);
   }
 
   async findById(id: number): Promise<RuleSet | null> {

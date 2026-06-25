@@ -5,8 +5,7 @@ import type { HonoEnv } from '../middleware/auth';
 import type { StatementService } from '../application/statement-service';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 import { buildSepaXml, type SepaDebtor, type SepaPayment } from '../application/sepa';
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
+import { round2, TVA_RATE } from '../lib/money';
 
 type PayableRow = {
   id: number; commercialId: number; commercialName: string;
@@ -38,7 +37,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
         commercialName: s.commercialName,
         totalHt:        s.total,
         vatEligible:    vat,
-        amount:         round2(vat ? s.total * 1.2 : s.total),
+        amount:         round2(vat ? s.total * TVA_RATE : s.total),
         iban:           b?.iban ?? null,
         bic:            b?.bic ?? null,
         billingName:    b?.billingName ?? null,

@@ -1,6 +1,7 @@
 import { eq, and, asc, desc, sql, type SQL, type InferSelectModel } from "drizzle-orm";
 import type { Db } from "./client";
 import { runAtomic } from "./atomic";
+import { deleteById, pickDefined } from "./repo-helpers";
 import { rules, ruleConditions, ruleConclusions, ruleVersions, type RuleVersionSnapshot } from "./schema";
 import type { Rule, Condition, Conclusion } from "../../domain/rule";
 
@@ -83,15 +84,7 @@ export class RuleRepository {
           tx
             .update(rules)
             .set({
-              ...(input.name !== undefined && { name: input.name }),
-              ...(input.priority !== undefined && { priority: input.priority }),
-              ...(input.enabled !== undefined && { enabled: input.enabled }),
-              ...(input.ruleSetId !== undefined && {
-                ruleSetId: input.ruleSetId,
-              }),
-              ...(input.conditionMode !== undefined && {
-                conditionMode: input.conditionMode,
-              }),
+              ...pickDefined(input, ['name', 'priority', 'enabled', 'ruleSetId', 'conditionMode']),
               updatedAt: new Date().toISOString(),
             })
             .where(eq(rules.id, id)),
@@ -144,14 +137,12 @@ export class RuleRepository {
   }
 
   // Archive (retire du moteur, conserve pour l'historique) / restaure.
-  async archive(id: number): Promise<boolean> {
-    const [r] = await this.db.update(rules).set({ archived: true }).where(eq(rules.id, id)).returning({ id: rules.id });
+  private async setArchived(id: number, archived: boolean): Promise<boolean> {
+    const [r] = await this.db.update(rules).set({ archived }).where(eq(rules.id, id)).returning({ id: rules.id });
     return !!r;
   }
-  async restore(id: number): Promise<boolean> {
-    const [r] = await this.db.update(rules).set({ archived: false }).where(eq(rules.id, id)).returning({ id: rules.id });
-    return !!r;
-  }
+  async archive(id: number): Promise<boolean> { return this.setArchived(id, true); }
+  async restore(id: number): Promise<boolean> { return this.setArchived(id, false); }
 
   async getVersion(versionId: number): Promise<RuleVersion | null> {
     const row = await this.db.query.ruleVersions.findFirst({ where: eq(ruleVersions.id, versionId) });
@@ -159,11 +150,7 @@ export class RuleRepository {
   }
 
   async delete(id: number): Promise<boolean> {
-    const deleted = await this.db
-      .delete(rules)
-      .where(eq(rules.id, id))
-      .returning({ id: rules.id });
-    return deleted.length > 0;
+    return deleteById(this.db, rules, rules.id, id);
   }
 
   async findById(id: number): Promise<Rule | null> {
