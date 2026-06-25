@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { DataSourceRepository } from '../infrastructure/db/data-source-repository';
 import type { HonoEnv } from '../middleware/auth';
+import { requireAdmin } from '../middleware/guards';
 import {
   IntrospectionService,
   EndpointUnreachableError,
@@ -38,6 +39,11 @@ const UpdateSchema = CreateSchema.partial();
 export function dataSourcesRouter(dataSourceRepo: DataSourceRepository, introspection: IntrospectionService) {
   const router = new Hono<HonoEnv>();
 
+  // Configuration des sources de données = fonctionnalité ADMIN uniquement. On gate
+  // TOUT le router (lecture, introspection ET mutations) : l'introspection fait
+  // fetcher une URL arbitraire par le Worker (SSRF) et les sources exposent leurs
+  // headers (token CRM) → aucune route ne doit être ouverte aux non-admins.
+  router.use(requireAdmin);
 
   router.post('/introspect', zValidator('json', z.object({
     url:          z.string().url(),
@@ -95,13 +101,11 @@ export function dataSourcesRouter(dataSourceRepo: DataSourceRepository, introspe
   });
 
   router.post('/', zValidator('json', CreateSchema), async (c) => {
-    if (c.get('identity').role !== 'admin') return c.json({ error: 'Accès refusé' }, 403);
     const source = await dataSourceRepo.create(c.req.valid('json'));
     return c.json(source, 201);
   });
 
   router.put('/:id', zValidator('json', UpdateSchema), async (c) => {
-    if (c.get('identity').role !== 'admin') return c.json({ error: 'Accès refusé' }, 403);
     const id = Number(c.req.param('id'));
     const source = await dataSourceRepo.update(id, c.req.valid('json'));
     if (!source) return c.json({ error: 'Not found' }, 404);
@@ -109,7 +113,6 @@ export function dataSourcesRouter(dataSourceRepo: DataSourceRepository, introspe
   });
 
   router.delete('/:id', async (c) => {
-    if (c.get('identity').role !== 'admin') return c.json({ error: 'Accès refusé' }, 403);
     const id = Number(c.req.param('id'));
     const deleted = await dataSourceRepo.delete(id);
     if (!deleted) return c.json({ error: 'Not found' }, 404);
