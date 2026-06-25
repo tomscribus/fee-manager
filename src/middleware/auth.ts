@@ -32,6 +32,8 @@ export type Bindings = {
   CRM_API_TOKEN:             string;
   FRONTEND_URL?:             string;
   IDP_AUTH?:                 string;   // 'true' ⇒ active la vérif SSO `id_at` (kill-switch)
+  ALLOW_DEV_AUTH?:           string;   // 'true' ⇒ accepte AUSSI les tokens dev (.dev) pour les démos
+
   COMPANY_NAME?:             string;   // compte débiteur entreprise (fichier SEPA)
   COMPANY_IBAN?:             string;
   COMPANY_BIC?:              string;
@@ -189,6 +191,13 @@ export async function authMiddleware(
   if (c.env?.IDP_AUTH === 'true') {
     const token = bearerFrom(c.req.header('Authorization'));
     if (token) {
+      // Démo : token dev (non signé, suffixe « .dev ») accepté UNIQUEMENT si
+      // ALLOW_DEV_AUTH. N'altère PAS le SSO : les vrais access tokens restent
+      // vérifiés via JWKS ci-dessous (un token .dev ne passerait jamais la vérif).
+      if (c.env?.ALLOW_DEV_AUTH === 'true' && token.endsWith('.dev')) {
+        const dev = resolveIdentity(`Bearer ${token}`);
+        if (dev) { c.set('identity', dev); return await next(); }
+      }
       const identity = await identityFromToken(token, c.env);
       if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
       c.set('identity', identity);
