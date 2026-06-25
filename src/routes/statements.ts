@@ -7,6 +7,7 @@ import { fetchEstimateItems, estimateItemsByProject } from '../application/estim
 import { enrichItems } from '../application/enrich';
 import type { HonoEnv, Scope } from '../middleware/auth';
 import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
+import { canTransition, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 
@@ -159,7 +160,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   router.patch(
     '/:id/status',
-    zValidator('json', z.object({ status: z.enum(['generated', 'validated', 'accepted', 'paid']) })),
+    zValidator('json', z.object({ status: z.enum(ADMIN_SETTABLE_STATUSES) })),
     requireAdmin,
     loadStatement,
     async (c) => {
@@ -182,7 +183,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // Commercial accepts their VALIDATED statement (explicit agreement → accepted).
   router.patch('/:id/accept', requireCommercial, loadStatement, async (c) => {
     const loaded = c.get('statement')!;
-    if (loaded.status !== 'validated')
+    if (!canTransition(loaded.status, 'accepted'))
       return c.json({ error: 'Seul un relevé validé peut être accepté' }, 400);
     // L'acceptation vaut accord de facturation : une facture conforme doit avoir
     // été déposée au préalable (invoicePath n'est posé qu'après contrôle OCR).
@@ -200,7 +201,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     loadStatement,
     async (c) => {
       const loaded = c.get('statement')!;
-      if (loaded.status !== 'validated')
+      if (!canTransition(loaded.status, 'contested'))
         return c.json({ error: 'Seul un relevé validé peut être refusé' }, 400);
       return c.json(await service.refuse(loaded.id, c.req.valid('json').comment), 200);
     },

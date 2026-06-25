@@ -8,6 +8,7 @@ import {
   type DataSourceProperty,
   type RoleFilter,
 } from "../../domain/rule";
+import type { StatementStatus } from "../../domain/statement-status";
 
 export const dataSources = sqliteTable("data_sources", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -157,7 +158,7 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // accepted  : accepté par le commercial (accord explicite)
   // paid       : payé par l'admin (exige une facture)
   status: text("status")
-    .$type<"generated" | "validated" | "contested" | "accepted" | "paid">()
+    .$type<StatementStatus>()
     .notNull()
     .default("generated"),
   // Motif de refus saisi par le commercial (posé en contested, effacé à la revalidation).

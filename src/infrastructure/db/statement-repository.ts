@@ -2,8 +2,9 @@ import { eq, inArray, and, gte, lte, desc, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './client';
 import { deleteById } from './repo-helpers';
 import { commissionStatements, feeItems, type RulesDetailEntry } from './schema';
+import type { StatementStatus } from '../../domain/statement-status';
 
-export type StatementStatus = 'generated' | 'validated' | 'contested' | 'accepted' | 'paid';
+export type { StatementStatus };   // ré-export : la source unique vit dans le domaine
 
 export type FeeItemInput = {
   type: 'rule_commission' | 'manual';
