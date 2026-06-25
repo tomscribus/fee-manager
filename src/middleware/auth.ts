@@ -1,4 +1,5 @@
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
+import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 
 // Périmètre de gestion d'un admin : 'all' (DAF/admin), 'affiliate' (manager
 // affilié → ne voit que les relevés affiliés), 'internal' (manager interne).
@@ -41,7 +42,9 @@ export type Bindings = {
 
 export type HonoEnv = {
   Bindings: Bindings;
-  Variables: { identity: Identity };
+  // `statement` est posé par le middleware loadStatement (routes /:id) → évite de
+  // recharger/réautoriser le relevé dans chaque handler.
+  Variables: { identity: Identity; statement?: StatementWithItems };
 };
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {

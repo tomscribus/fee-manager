@@ -95,3 +95,33 @@ test('sans token → 401 partout', async () => {
   expect((await req(app, 'GET', '/api/statements')).status).toBe(401);
   expect((await req(app, 'GET', '/api/commissions')).status).toBe(401);
 });
+
+// ── Couverture EXHAUSTIVE des gardes de rôle de statements.ts ────────────────
+// (body valides → la garde 403 prime sur la validation ; fige l'intention avant refacto)
+test('statements admin-only : commercial → 403 (toutes les routes)', async () => {
+  const { app, s1Id } = await setup();
+  const routes: [string, string, unknown?][] = [
+    ['POST',   '/api/statements/generate', { crmuser_id: 1, name: 'x' }],
+    ['GET',    '/api/statements/candidates'],
+    ['POST',   '/api/statements/generate-all', { people: [{ crmuser_id: 1, name: 'x' }] }],
+    ['DELETE', `/api/statements/${s1Id}`],
+    ['PATCH',  `/api/statements/${s1Id}/status`, { status: 'validated' }],
+    ['POST',   `/api/statements/${s1Id}/fee-items`, { label: 'x', amount: 1 }],
+    ['PATCH',  `/api/statements/${s1Id}/fee-items/1`, { amount: 1, comment: 'x' }],
+    ['PATCH',  `/api/statements/${s1Id}/fee-items/1/reviewed`, { reviewed: true }],
+  ];
+  for (const [m, p, b] of routes) expect((await req(app, m, p, COMMERCIAL, b)).status).toBe(403);
+});
+
+test('statements commercial-only : admin → 403 (toutes les routes)', async () => {
+  const { app, s1Id } = await setup();
+  const routes: [string, string, unknown?][] = [
+    ['GET',   '/api/statements/current'],
+    ['GET',   '/api/statements/current/enrich'],
+    ['GET',   '/api/statements/current/estimate-items'],
+    ['PATCH', `/api/statements/${s1Id}/accept`],
+    ['PATCH', `/api/statements/${s1Id}/refuse`, { comment: 'x' }],
+    ['POST',  `/api/statements/${s1Id}/invoice`],
+  ];
+  for (const [m, p, b] of routes) expect((await req(app, m, p, ADMIN, b)).status).toBe(403);
+});

@@ -1,12 +1,12 @@
-import { Hono, type Context } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { OcrResult, Expected } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
-import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
 import type { HonoEnv, Scope } from '../middleware/auth';
+import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 
@@ -16,44 +16,27 @@ export type InvoiceBackend = {
   retrieve(pathOrKey: string): Promise<{ stream: ReadableStream; contentType: string } | null>;
 };
 
-const FORBIDDEN = { error: 'Accès refusé' } as const;
-
-// Guards return a Response to short-circuit with, or null to proceed.
-function requireAdmin(c: Context<HonoEnv>): Response | null {
-  return c.get('identity').role === 'admin' ? null : c.json(FORBIDDEN, 403);
-}
-
-function requireNonAdmin(c: Context<HonoEnv>): Response | null {
-  return c.get('identity').role === 'admin' ? c.json(FORBIDDEN, 403) : null;
-}
-
 // Périmètre admin : 'all' voit tout ; 'affiliate' = relevés affiliés (id_affiliate>0) ;
 // 'internal' = relevés internes (id_affiliate=0). Un manager ne sort jamais du sien.
 function inScope(scope: Scope, idAffiliate: number): boolean {
   return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : idAffiliate === 0);
 }
 
-// Loads a statement the caller may access (admin, or its owner). Returns the
-// statement, or a Response (404 / 403) to short-circuit with.
-async function loadOwnedStatement(
-  c: Context<HonoEnv>,
-  service: StatementService,
-  id: number,
-): Promise<StatementWithItems | Response> {
-  const identity  = c.get('identity');
-  const statement = await service.findById(id);
-  if (!statement) return c.json({ error: 'Not found' }, 404);
-  if (identity.role === 'admin') {
-    // Un manager ne peut ouvrir/agir que sur un relevé de son périmètre.
-    if (!inScope(identity.scope, statement.idAffiliate)) return c.json(FORBIDDEN, 403);
-  } else if (statement.commercialId !== identity.id) {
-    return c.json(FORBIDDEN, 403);
-  }
-  return statement;
-}
-
 export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend, billingRepo: BillingRepository) {
   const router = new Hono<HonoEnv>();
+
+  // Middleware : charge le relevé de :id, vérifie l'accès (admin-dans-son-périmètre
+  // OU propriétaire) et le pose dans le contexte. 404 si absent, 403 hors périmètre.
+  // Les handlers le récupèrent via `c.get('statement')!` (présence garantie ici).
+  const loadStatement: MiddlewareHandler<HonoEnv> = async (c, next) => {
+    const statement = await service.findById(Number(c.req.param('id')));
+    if (!statement) return c.json({ error: 'Not found' }, 404);
+    const me = c.get('identity');
+    const ok = me.role === 'admin' ? inScope(me.scope, statement.idAffiliate) : statement.commercialId === me.id;
+    if (!ok) return c.json(FORBIDDEN, 403);
+    c.set('statement', statement);
+    await next();
+  };
 
   // ── Identity ──────────────────────────────────────────────────────────────
 
@@ -72,9 +55,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   // The commercial/affilié only ever sees their VALIDATED/ACCEPTED statement
   // (or null). Generated ones are admin-only and invisible until validated.
-  router.get('/current', async (c) => {
-    const denied = requireNonAdmin(c);
-    if (denied) return denied;
+  router.get('/current', requireCommercial, async (c) => {
     const st = await service.visibleStatement(c.get('identity'));
     if (!st) return c.json(null, 200);
     // Statut TVA effectif (figé au dépôt facture, sinon live billing) → l'appel à
@@ -83,16 +64,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json({ ...st, vatEligible: st.vatEligible ?? billing?.vatEligible ?? true }, 200);
   });
 
-  router.get('/current/enrich', async (c) => {
-    const denied = requireNonAdmin(c);
-    if (denied) return denied;
+  router.get('/current/enrich', requireCommercial, async (c) => {
     const statement = await service.visibleStatement(c.get('identity'));
     return c.json(statement ? await enrichItems(crm, statement.items) : [], 200);
   });
 
-  router.get('/current/estimate-items', async (c) => {
-    const denied = requireNonAdmin(c);
-    if (denied) return denied;
+  router.get('/current/estimate-items', requireCommercial, async (c) => {
     const statement = await service.visibleStatement(c.get('identity'));
     return c.json(statement ? await estimateItemsByProject(crm, statement) : {}, 200);
   });
@@ -116,9 +93,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       name:         z.string().min(1),
       id_affiliate: z.number().optional(),   // population (0 interne, >0 affilié) → périmètre + filtrage
     })),
+    requireAdmin,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
       const { crmuser_id, name, id_affiliate = 0 } = c.req.valid('json');
       if (!inScope(c.get('identity').scope, id_affiliate)) return c.json(FORBIDDEN, 403);
       const st = await service.generateForPerson(crmuser_id, name, id_affiliate);
@@ -129,9 +105,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   // Crmusers candidats à un relevé (ont des devis installés) → « Générer tous »
   // n'itère que sur eux au lieu des ~581.
-  router.get('/candidates', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
+  router.get('/candidates', requireAdmin, async (c) => {
     const json = await crm.get<{ data?: number[] }>('/estimates/installed-crmusers');
     return c.json({ data: json.data ?? [] }, 200);
   });
@@ -146,9 +120,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
         crmuser_id: z.number(), name: z.string().min(1), id_affiliate: z.number().optional(),
       })).min(1).max(200),
     })),
+    requireAdmin,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
       const scope = c.get('identity').scope;
       // On ne génère que les gens du périmètre du manager (silencieusement filtré).
       const people = c.req.valid('json').people.filter(p => inScope(scope, p.id_affiliate ?? 0));
@@ -159,9 +132,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   // ── Statement by ID ───────────────────────────────────────────────────────
 
-  router.get('/:id', async (c) => {
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
+  router.get('/:id', loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
     // Statut TVA EFFECTIF : figé (snapshot au dépôt facture) sinon live billing_info.
     // Permet à l'admin/manager de voir le bon traitement (TTC vs HT non-assujetti).
     const billing = await billingRepo.findByCrmuser(loaded.commercialId);
@@ -169,25 +141,18 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json({ ...loaded, vatEligible }, 200);
   });
 
-  router.delete('/:id', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
-    if (loaded instanceof Response) return loaded;
+  router.delete('/:id', requireAdmin, loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
     await service.delete(loaded.id);
     return c.body(null, 204);
   });
 
-  router.get('/:id/estimate-items', async (c) => {
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
-    return c.json(await estimateItemsByProject(crm, loaded), 200);
+  router.get('/:id/estimate-items', loadStatement, async (c) => {
+    return c.json(await estimateItemsByProject(crm, c.get('statement')!), 200);
   });
 
-  router.get('/:id/enrich', async (c) => {
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
-    return c.json(await enrichItems(crm, loaded.items), 200);
+  router.get('/:id/enrich', loadStatement, async (c) => {
+    return c.json(await enrichItems(crm, c.get('statement')!.items), 200);
   });
 
   // ── Status transitions ────────────────────────────────────────────────────
@@ -195,11 +160,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.patch(
     '/:id/status',
     zValidator('json', z.object({ status: z.enum(['generated', 'validated', 'accepted', 'paid']) })),
+    requireAdmin,
+    loadStatement,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
-      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
-      if (loaded instanceof Response) return loaded;
+      const loaded = c.get('statement')!;
       const status = c.req.valid('json').status;
 
       // A statement can only be paid once a conforming invoice has been uploaded
@@ -216,11 +180,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   );
 
   // Commercial accepts their VALIDATED statement (explicit agreement → accepted).
-  router.patch('/:id/accept', async (c) => {
-    const denied = requireNonAdmin(c);
-    if (denied) return denied;
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
+  router.patch('/:id/accept', requireCommercial, loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
     if (loaded.status !== 'validated')
       return c.json({ error: 'Seul un relevé validé peut être accepté' }, 400);
     // L'acceptation vaut accord de facturation : une facture conforme doit avoir
@@ -235,11 +196,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.patch(
     '/:id/refuse',
     zValidator('json', z.object({ comment: z.string().min(1) })),
+    requireCommercial,
+    loadStatement,
     async (c) => {
-      const denied = requireNonAdmin(c);
-      if (denied) return denied;
-      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-      if (loaded instanceof Response) return loaded;
+      const loaded = c.get('statement')!;
       if (loaded.status !== 'validated')
         return c.json({ error: 'Seul un relevé validé peut être refusé' }, 400);
       return c.json(await service.refuse(loaded.id, c.req.valid('json').comment), 200);
@@ -251,9 +211,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.post(
     '/:id/fee-items',
     zValidator('json', z.object({ label: z.string().min(1), amount: z.number() })),
+    requireAdmin,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
       const { label, amount } = c.req.valid('json');
       const item = await service.addFeeItem(Number(c.req.param('id')), { type: 'manual', label, amount });
       return c.json(item, 201);
@@ -264,11 +223,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.patch(
     '/:id/fee-items/:itemId',
     zValidator('json', z.object({ amount: z.number(), comment: z.string().min(1) })),
+    requireAdmin,
+    loadStatement,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
-      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
-      if (loaded instanceof Response) return loaded;
+      const loaded = c.get('statement')!;
       if (loaded.status !== 'generated' && loaded.status !== 'contested')
         return c.json({ error: "Seules les lignes d'un relevé à valider ou contesté sont modifiables" }, 400);
       const { amount, comment } = c.req.valid('json');
@@ -283,11 +241,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.patch(
     '/:id/fee-items/:itemId/reviewed',
     zValidator('json', z.object({ reviewed: z.boolean() })),
+    requireAdmin,
+    loadStatement,
     async (c) => {
-      const denied = requireAdmin(c);
-      if (denied) return denied;
-      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
-      if (loaded instanceof Response) return loaded;
+      const loaded = c.get('statement')!;
       const { reviewed } = c.req.valid('json');
       const item = await service.setFeeItemReviewed(loaded.id, Number(c.req.param('itemId')), reviewed);
       if (!item) return c.json({ error: 'Not found' }, 404);
@@ -298,9 +255,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // ── Invoice ──────────────────────────────────────────────────────────────
 
   // Sert le fichier facture stocké (admin ou propriétaire du relevé).
-  router.get('/:id/invoice', async (c) => {
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
+  router.get('/:id/invoice', loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
     if (!loaded.invoicePath) return c.json({ error: 'Aucune facture déposée' }, 404);
     const file = await invoiceBackend.retrieve(loaded.invoicePath);
     if (!file) return c.json({ error: 'Fichier introuvable' }, 404);
@@ -312,11 +268,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   });
 
   // Upload de la facture (non-admin only).
-  router.post('/:id/invoice', async (c) => {
-    const denied = requireNonAdmin(c);
-    if (denied) return denied;
-    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    if (loaded instanceof Response) return loaded;
+  router.post('/:id/invoice', requireCommercial, loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
     if (loaded.status !== 'validated' && loaded.status !== 'accepted')
       return c.json({ error: "La facture ne peut être uploadée qu'après validation" }, 400);
 
