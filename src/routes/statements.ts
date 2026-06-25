@@ -7,7 +7,7 @@ import { fetchEstimateItems, estimateItemsByProject } from '../application/estim
 import { enrichItems } from '../application/enrich';
 import type { HonoEnv, Scope } from '../middleware/auth';
 import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
-import { canTransition, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
+import { canTransition, isEditable, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 
@@ -167,10 +167,13 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       const loaded = c.get('statement')!;
       const status = c.req.valid('json').status;
 
-      // A statement can only be paid once a conforming invoice has been uploaded
-      // (invoicePath is set by the invoice route after its OCR check). Since that
-      // upload requires the statement to be 'validated', this also guarantees the
-      // statement went through validation.
+      // La machine d'états est la source de vérité : l'admin ne peut suivre que les
+      // transitions autorisées (plus d'override libre, ex. generated → paid direct).
+      if (!canTransition(loaded.status, status))
+        return c.json({ error: `Transition ${loaded.status} → ${status} interdite` }, 400);
+
+      // Le paiement exige en plus une facture conforme déposée (invoicePath posé par
+      // la route facture après contrôle OCR).
       if (status === 'paid' && !loaded.invoicePath)
         return c.json({ error: 'Une facture conforme doit être déposée avant le paiement' }, 400);
 
@@ -213,9 +216,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     '/:id/fee-items',
     zValidator('json', z.object({ label: z.string().min(1), amount: z.number() })),
     requireAdmin,
+    loadStatement,
     async (c) => {
       const { label, amount } = c.req.valid('json');
-      const item = await service.addFeeItem(Number(c.req.param('id')), { type: 'manual', label, amount });
+      const item = await service.addFeeItem(c.get('statement')!.id, { type: 'manual', label, amount });
       return c.json(item, 201);
     },
   );
@@ -228,7 +232,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     loadStatement,
     async (c) => {
       const loaded = c.get('statement')!;
-      if (loaded.status !== 'generated' && loaded.status !== 'contested')
+      if (!isEditable(loaded.status))
         return c.json({ error: "Seules les lignes d'un relevé à valider ou contesté sont modifiables" }, 400);
       const { amount, comment } = c.req.valid('json');
       const item = await service.editFeeItem(loaded.id, Number(c.req.param('itemId')), amount, comment);

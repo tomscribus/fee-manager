@@ -43,3 +43,24 @@ test('status : l\'admin ne peut pas poser "contested" (hors enum → 400)', asyn
   const { app, id } = await seed('validated');
   expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'contested' })).status).toBe(400);
 });
+
+// /status contraint à canTransition (l'admin n'a plus d'override libre).
+test('status : generated → validated autorisé (→ 200)', async () => {
+  const { app, id } = await seed('generated');
+  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'validated' })).status).toBe(200);
+});
+
+test('status : generated → paid INTERDIT (saut de transition → 400)', async () => {
+  const { app, id } = await seed('generated', { invoicePath: 'x.pdf' });
+  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
+});
+
+test('status : validated → paid INTERDIT (paid vient de accepted → 400)', async () => {
+  const { app, id } = await seed('validated', { invoicePath: 'x.pdf' });
+  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
+});
+
+test('status : accepted → paid autorisé si facture (→ 200)', async () => {
+  const { app, id } = await seed('accepted', { invoicePath: 'x.pdf' });
+  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(200);
+});

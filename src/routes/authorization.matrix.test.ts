@@ -125,3 +125,10 @@ test('statements commercial-only : admin → 403 (toutes les routes)', async () 
   ];
   for (const [m, p, b] of routes) expect((await req(app, m, p, ADMIN, b)).status).toBe(403);
 });
+
+// Correctif #1 : POST /:id/fee-items applique désormais le périmètre (loadStatement).
+test('fee-items : périmètre manager appliqué', async () => {
+  const { app, s1Id } = await setup();   // s1 = interne (id_affiliate 0)
+  expect((await req(app, 'POST', `/api/statements/${s1Id}/fee-items`, MGR_INT, { label: 'x', amount: 1 })).status).toBe(201);  // interne : dans le périmètre
+  expect((await req(app, 'POST', `/api/statements/${s1Id}/fee-items`, MGR_AFF, { label: 'x', amount: 1 })).status).toBe(403);  // affilié : hors périmètre
+});

@@ -6,6 +6,7 @@ import type { StatementService } from '../application/statement-service';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 import { buildSepaXml, type SepaDebtor, type SepaPayment } from '../application/sepa';
 import { round2, TVA_RATE } from '../lib/money';
+import { canTransition } from '../domain/statement-status';
 
 type PayableRow = {
   id: number; commercialId: number; commercialName: string;
@@ -93,7 +94,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     let paid = 0;
     for (const id of c.req.valid('json').statementIds) {
       const st = await service.findById(id);
-      if (st && st.status === 'accepted' && st.invoicePath) {
+      if (st && canTransition(st.status, 'paid') && st.invoicePath) {
         await service.updateStatus(id, 'paid');
         paid++;
       }

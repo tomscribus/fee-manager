@@ -9,15 +9,16 @@ export type StatementStatus = typeof STATEMENT_STATUSES[number];
 // en est exclu : il n'est posé que par le refus du commercial (route /refuse).
 export const ADMIN_SETTABLE_STATUSES = ['generated', 'validated', 'accepted', 'paid'] as const;
 
-// Transitions sémantiques autorisées :
+// Transitions sémantiques autorisées (SOURCE DE VÉRITÉ — appliquée à TOUTES les
+// routes, y compris l'admin /status et le paiement) :
 //   generated → validated                 (admin valide)
-//   validated → contested | accepted | paid
+//   validated → contested | accepted      (commercial refuse / accepte)
 //   contested → validated                 (admin revalide → résout le litige)
-//   accepted  → paid                      (paiement)
+//   accepted  → paid                      (paiement — UNIQUEMENT depuis accepted)
 //   paid      → ∅                         (terminal)
 export const STATEMENT_TRANSITIONS: Record<StatementStatus, readonly StatementStatus[]> = {
   generated: ['validated'],
-  validated: ['contested', 'accepted', 'paid'],
+  validated: ['contested', 'accepted'],
   contested: ['validated'],
   accepted:  ['paid'],
   paid:      [],
@@ -25,4 +26,12 @@ export const STATEMENT_TRANSITIONS: Record<StatementStatus, readonly StatementSt
 
 export function canTransition(from: StatementStatus, to: StatementStatus): boolean {
   return STATEMENT_TRANSITIONS[from].includes(to);
+}
+
+// Statuts dans lesquels l'admin/manager peut MODIFIER les lignes d'un relevé :
+// « à valider » (generated) ou « contesté » (après refus du commercial). Une fois
+// validé / accepté / payé, le relevé est figé. (Étendre ici si besoin.)
+export const EDITABLE_STATUSES = ['generated', 'contested'] as const;
+export function isEditable(status: StatementStatus): boolean {
+  return (EDITABLE_STATUSES as readonly StatementStatus[]).includes(status);
 }
