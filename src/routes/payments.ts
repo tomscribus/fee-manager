@@ -10,7 +10,8 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 type PayableRow = {
   id: number; commercialId: number; commercialName: string;
-  totalHt: number; vatEligible: boolean; amount: number; iban: string | null;
+  totalHt: number; vatEligible: boolean; amount: number;
+  iban: string | null; bic: string | null; billingName: string | null;
 };
 
 // Paiement des commissions. Réservé au DAF (SoD : seul habilité à déclencher les
@@ -28,7 +29,8 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const accepted = (await service.findAll()).filter(s => s.status === 'accepted');
     const billing  = new Map((await billingRepo.findAll()).map(b => [b.crmuserId, b]));
     return accepted.map(s => {
-      const vat = billing.get(s.commercialId)?.vatEligible ?? true;
+      const b   = billing.get(s.commercialId);
+      const vat = b?.vatEligible ?? true;
       return {
         id:             s.id,
         commercialId:   s.commercialId,
@@ -36,7 +38,9 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
         totalHt:        s.total,
         vatEligible:    vat,
         amount:         round2(vat ? s.total * 1.2 : s.total),
-        iban:           billing.get(s.commercialId)?.iban ?? null,
+        iban:           b?.iban ?? null,
+        bic:            b?.bic ?? null,
+        billingName:    b?.billingName ?? null,
       };
     });
   }
@@ -68,8 +72,9 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     if (missing.length) return c.json({ error: 'IBAN manquant', payees: missing.map(m => m.commercialName) }, 400);
 
     const payments: SepaPayment[] = rows.map(r => ({
-      name:       r.commercialName,
+      name:       r.billingName || r.commercialName,   // raison sociale si fournie, sinon le nom CRM
       iban:       r.iban as string,
+      bic:        r.bic,
       amount:     r.amount,
       remittance: `Commission releve ${r.id}`,
     }));

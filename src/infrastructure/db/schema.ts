@@ -176,6 +176,8 @@ export const billingInfo = sqliteTable("billing_info", {
   idAffiliate: integer("id_affiliate").notNull().default(0),
   vatEligible: integer("vat_eligible", { mode: "boolean" }).notNull().default(true),
   iban:        text("iban"),
+  bic:         text("bic"),            // BIC/SWIFT de la banque du payé (virement SEPA)
+  billingName: text("billing_name"),   // raison sociale émettrice de la facture (créditeur SEPA + appel à facture)
   updatedAt:   text("updated_at").notNull().default(sql`(datetime('now'))`),
   updatedBy:   text("updated_by"),
 });

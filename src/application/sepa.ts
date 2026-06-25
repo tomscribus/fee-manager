@@ -3,7 +3,7 @@
 // la banque, qui exécute les virements. Aucun appel réseau ici : pure génération.
 
 export type SepaDebtor  = { name: string; iban: string; bic: string };
-export type SepaPayment = { name: string; iban: string; amount: number; remittance: string };
+export type SepaPayment = { name: string; iban: string; bic?: string | null; amount: number; remittance: string };
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -24,7 +24,8 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
   const txs = payments.map((p, i) => `
       <CdtTrfTxInf>
         <PmtId><EndToEndId>FEEMGR-${stamp}-${i + 1}</EndToEndId></PmtId>
-        <Amt><InstdAmt Ccy="EUR">${amt(p.amount)}</InstdAmt></Amt>
+        <Amt><InstdAmt Ccy="EUR">${amt(p.amount)}</InstdAmt></Amt>${p.bic ? `
+        <CdtrAgt><FinInstnId><BIC>${cleanIban(p.bic)}</BIC></FinInstnId></CdtrAgt>` : ''}
         <Cdtr><Nm>${esc(p.name)}</Nm></Cdtr>
         <CdtrAcct><Id><IBAN>${cleanIban(p.iban)}</IBAN></Id></CdtrAcct>
         <RmtInf><Ustrd>${esc(p.remittance)}</Ustrd></RmtInf>

@@ -7,6 +7,8 @@ export type BillingInfo = {
   idAffiliate: number;
   vatEligible: boolean;
   iban:        string | null;
+  bic:         string | null;
+  billingName: string | null;
   updatedAt:   string;
   updatedBy:   string | null;
 };
@@ -14,7 +16,9 @@ export type BillingInfo = {
 export type UpsertBillingInput = {
   idAffiliate?: number;
   vatEligible:  boolean;
-  iban?:        string | null;   // undefined ⇒ ne pas toucher à l'IBAN existant
+  iban?:        string | null;   // undefined ⇒ ne pas toucher au champ existant
+  bic?:         string | null;
+  billingName?: string | null;
   updatedBy?:   string | null;
 };
 
@@ -35,12 +39,13 @@ export class BillingRepository {
   }
 
   async upsert(crmuserId: number, input: UpsertBillingInput): Promise<void> {
-    const now      = new Date().toISOString();
-    const ibanCols = input.iban !== undefined ? { iban: input.iban } : {};
+    const now  = new Date().toISOString();
     const cols = {
       idAffiliate: input.idAffiliate ?? 0,
       vatEligible: input.vatEligible,
-      ...ibanCols,
+      ...(input.iban        !== undefined ? { iban:        input.iban }        : {}),
+      ...(input.bic         !== undefined ? { bic:         input.bic }         : {}),
+      ...(input.billingName !== undefined ? { billingName: input.billingName } : {}),
       updatedAt:   now,
       updatedBy:   input.updatedBy ?? null,
     };
