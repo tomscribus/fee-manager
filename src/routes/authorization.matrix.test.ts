@@ -1,0 +1,97 @@
+// Matrice d'AUTORISATION des routes — fige le comportement ACTUEL (rôle × route)
+// AVANT le refactor des gardes. Tout ce qui touche « qui a le droit » doit rester
+// vert pendant l'unification des gardes / loadStatement.
+//
+// Note : pour les POST gardés, on envoie un body VALIDE → la garde (403) se déclenche
+// indépendamment de la validation. On capture l'autorisation, pas l'ordre validation.
+import { test, expect, beforeEach } from 'bun:test';
+import { commissionStatements } from '../infrastructure/db/schema';
+import { makeApp, req, body, ADMIN, DAF, MGR_AFF, MGR_INT, COMMERCIAL, tok } from '../test-helpers/harness';
+import type { Db } from '../infrastructure/db/client';
+
+const OTHER_COMMERCIAL = tok({ crmuser_id: 77, name: 'Autre', role: 'commercial', scope: 'all', roles: [] });
+
+// App + 2 relevés seedés. S1 : interne (id_affiliate 0), propriété du commercial 42,
+// validé. S2 : affilié (id_affiliate 5), commercial 99, généré.
+async function setup() {
+  const { app, db } = makeApp();
+  const seed = db as Db;
+  const [s1] = await seed.insert(commissionStatements).values(
+    { commercialId: 42, commercialName: 'Commercial', idAffiliate: 0, status: 'validated', total: 100 },
+  ).returning();
+  const [s2] = await seed.insert(commissionStatements).values(
+    { commercialId: 99, commercialName: 'Affilié', idAffiliate: 5, status: 'generated', total: 200 },
+  ).returning();
+  return { app, s1Id: s1.id, s2Id: s2.id };
+}
+
+// ── Routes ADMIN-only : commercial → 403 ────────────────────────────────────
+test('admin-only : commercial rejeté (403)', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'POST', '/api/statements/generate', COMMERCIAL, { crmuser_id: 1, name: 'x' })).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/statements/candidates', COMMERCIAL)).status).toBe(403);
+  expect((await req(app, 'POST', '/api/statements/generate-all', COMMERCIAL, { people: [{ crmuser_id: 1, name: 'x' }] })).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/commissions', COMMERCIAL)).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/rules', COMMERCIAL)).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/rule-sets', COMMERCIAL)).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/data-sources', COMMERCIAL)).status).toBe(403);
+});
+
+test('admin-only : admin accepté (pas 403)', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'GET', '/api/commissions', ADMIN)).status).toBe(200);
+  expect((await req(app, 'GET', '/api/rules', ADMIN)).status).toBe(200);
+  expect((await req(app, 'GET', '/api/data-sources', ADMIN)).status).toBe(200);
+});
+
+// ── Routes COMMERCIAL-only : admin → 403 ────────────────────────────────────
+test('commercial-only : admin rejeté (403)', async () => {
+  const { app, s1Id } = await setup();
+  expect((await req(app, 'GET',  '/api/statements/current', ADMIN)).status).toBe(403);
+  expect((await req(app, 'POST', `/api/statements/${s1Id}/invoice`, ADMIN)).status).toBe(403);
+});
+
+test('commercial-only : commercial accepté (pas 403)', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'GET', '/api/statements/current', COMMERCIAL)).status).toBe(200);
+});
+
+// ── Route partagée GET /:id : propriétaire OU admin-dans-le-périmètre ────────
+test('GET /:id : propriétaire OK, autre commercial 403, admin OK', async () => {
+  const { app, s1Id } = await setup();
+  expect((await req(app, 'GET', `/api/statements/${s1Id}`, COMMERCIAL)).status).toBe(200);       // propriétaire (42)
+  expect((await req(app, 'GET', `/api/statements/${s1Id}`, OTHER_COMMERCIAL)).status).toBe(403);  // autre commercial
+  expect((await req(app, 'GET', `/api/statements/${s1Id}`, ADMIN)).status).toBe(200);            // admin
+});
+
+// ── Périmètre manager (scope) sur GET /:id et la liste ──────────────────────
+test('scope manager : interne voit interne, affilié voit affilié', async () => {
+  const { app, s1Id, s2Id } = await setup();
+  // S1 interne, S2 affilié
+  expect((await req(app, 'GET', `/api/statements/${s1Id}`, MGR_INT)).status).toBe(200);  // interne ✓
+  expect((await req(app, 'GET', `/api/statements/${s1Id}`, MGR_AFF)).status).toBe(403);  // interne hors périmètre affilié
+  expect((await req(app, 'GET', `/api/statements/${s2Id}`, MGR_AFF)).status).toBe(200);  // affilié ✓
+  expect((await req(app, 'GET', `/api/statements/${s2Id}`, MGR_INT)).status).toBe(403);  // affilié hors périmètre interne
+});
+
+test('scope manager : la LISTE est filtrée par périmètre', async () => {
+  const { app, s1Id, s2Id } = await setup();
+  const intList = await body<{ id: number }[]>(await req(app, 'GET', '/api/statements', MGR_INT));
+  const affList = await body<{ id: number }[]>(await req(app, 'GET', '/api/statements', MGR_AFF));
+  expect(intList.map(s => s.id)).toEqual([s1Id]);   // interne uniquement
+  expect(affList.map(s => s.id)).toEqual([s2Id]);   // affilié uniquement
+});
+
+// ── Paiements : réservé au DAF (canPay) ─────────────────────────────────────
+test('paiements : admin non-DAF rejeté, DAF accepté', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'GET', '/api/payments/pending', ADMIN)).status).toBe(403);
+  expect((await req(app, 'GET', '/api/payments/pending', DAF)).status).toBe(200);
+});
+
+// ── Non authentifié ─────────────────────────────────────────────────────────
+test('sans token → 401 partout', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'GET', '/api/statements')).status).toBe(401);
+  expect((await req(app, 'GET', '/api/commissions')).status).toBe(401);
+});
