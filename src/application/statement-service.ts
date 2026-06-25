@@ -92,7 +92,7 @@ export class StatementService {
   //
   // Pour repartir d'un calcul neuf, l'admin supprime explicitement le relevé en
   // cours puis régénère (action volontaire, jamais accidentelle).
-  async generateForPerson(crmuserId: number, name: string): Promise<StatementWithItems | null> {
+  async generateForPerson(crmuserId: number, name: string, idAffiliate = 0): Promise<StatementWithItems | null> {
     // Un relevé en cours (à valider OU refusé) = travail admin figé : on n'en crée
     // pas un second à côté. Les nouvelles commissions seront captées au cycle suivant.
     const existing = await this.statementRepo.findOpenStatementForCommercial(crmuserId);
@@ -101,14 +101,14 @@ export class StatementService {
     const liveItems = await this.computeLiveItems(crmuserId);
     // Pas de commission → pas de relevé (évite les relevés vides en masse).
     if (liveItems.length === 0) return null;
-    return this.statementRepo.create(crmuserId, name, liveItems);
+    return this.statementRepo.create(crmuserId, name, liveItems, idAffiliate);
   }
 
   // Génère un LOT de relevés côté serveur, avec concurrence interne (le crm-client
   // a son propre sémaphore qui borne les appels CRM). Évite au navigateur d'envoyer
   // ~99 requêtes : il en envoie quelques-unes (chunks) et le worker fait le travail.
   async generateBatch(
-    targets: { crmuserId: number; name: string }[],
+    targets: { crmuserId: number; name: string; idAffiliate?: number }[],
     concurrency = 8,
   ): Promise<{ created: number; skipped: number; failed: number }> {
     const tally = { created: 0, skipped: 0, failed: 0 };
@@ -117,7 +117,7 @@ export class StatementService {
       while (i < targets.length) {
         const t = targets[i++];
         try {
-          const st = await this.generateForPerson(t.crmuserId, t.name);
+          const st = await this.generateForPerson(t.crmuserId, t.name, t.idAffiliate ?? 0);
           tally[st ? 'created' : 'skipped']++;
         } catch {
           tally.failed++;
@@ -159,7 +159,7 @@ export class StatementService {
     return this.statementRepo.updateStatus(id, status);
   }
   refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
-  updateInvoicePath(id: number, path: string)   { return this.statementRepo.updateInvoicePath(id, path); }
+  updateInvoicePath(id: number, path: string, vatEligible?: boolean) { return this.statementRepo.updateInvoicePath(id, path, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
   delete(id: number)                            { return this.statementRepo.delete(id); }
 }

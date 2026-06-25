@@ -1,12 +1,26 @@
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 
+// Périmètre de gestion d'un admin : 'all' (DAF/admin), 'affiliate' (manager
+// affilié → ne voit que les relevés affiliés), 'internal' (manager interne).
+export type Scope = 'all' | 'affiliate' | 'internal';
+
 export type Identity = {
   id:     number;
   name:   string;
   role:   string;
   canPay: boolean;   // rôle DAF : seul habilité à déclencher les paiements (SoD)
+  scope:  Scope;     // périmètre de gestion (population affilié/interne)
   claims: Record<string, unknown>;
 };
+
+// Rôles IdP donnant accès admin à fee-manager (+ leur périmètre).
+const ADMIN_ROLES = ['admin', 'DAF', 'manager-affilie', 'manager-interne'];
+function scopeFromRoles(roles: string[]): Scope {
+  if (roles.includes('admin') || roles.includes('DAF')) return 'all';
+  if (roles.includes('manager-affilie')) return 'affiliate';
+  if (roles.includes('manager-interne')) return 'internal';
+  return 'all';
+}
 
 export type Bindings = {
   DB:                        D1Database;
@@ -48,6 +62,7 @@ function claimsToIdentity(claims: Record<string, unknown>): Identity | null {
     name:   String(claims['name'] ?? claims['user_name'] ?? `User ${id}`),
     role:   String(claims['role'] ?? 'commercial'),
     canPay: claims['canPay'] === true || roles.includes('DAF'),
+    scope:  (claims['scope'] === 'affiliate' || claims['scope'] === 'internal') ? claims['scope'] : scopeFromRoles(roles),
     claims,
   };
 }
@@ -142,8 +157,9 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
     ? claims['properties'] as Record<string, unknown> : {};
   const roles   = Array.isArray(props['roles']) ? (props['roles'] as unknown[]).map(String) : [];
   const email   = String(props['email'] ?? '');
-  const isAdmin = roles.some(r => r === 'admin' || r === 'DAF');
+  const isAdmin = roles.some(r => ADMIN_ROLES.includes(r));
   const canPay  = roles.includes('DAF');   // SoD : seul le DAF déclenche les paiements
+  const scope   = scopeFromRoles(roles);
 
   // 2) Résolution crmuser via le CRM (source de vérité, auto-scopée au porteur).
   const crm = await resolveCrmIdentity(token, env.CRM_BASE_URL);
@@ -152,13 +168,13 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
       id:     crm.id_crmuser,
       name:   crm.user_name || email || `User ${crm.id_crmuser}`,
       role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
-      canPay,
+      canPay, scope,
       claims: { ...claims, crmuser_id: crm.id_crmuser, id_affiliate: crm.id_affiliate, roles },
     };
   }
 
   // Admin sans compte CRM (rare) : accepté via le rôle vérifié localement.
-  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, claims };
+  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, scope, claims };
 
   return null;   // token valide mais pas de compte CRM ⇒ pas d'accès
 }

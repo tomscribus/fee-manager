@@ -148,6 +148,9 @@ export const commissionStatements = sqliteTable("commission_statements", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   commercialId: integer("commercial_id").notNull(),
   commercialName: text("commercial_name").notNull(),
+  // Population du payé (0 = interne, >0 = affilié) : sert au périmètre des
+  // managers (affilié vs interne). Posé à la génération.
+  idAffiliate: integer("id_affiliate").notNull().default(0),
   // generated : généré par l'admin, en relecture, INVISIBLE du commercial
   // validated : validé par l'admin → devient visible du commercial
   // contested : refusé par le commercial (avec disputeComment) → renvoyable à validated par l'admin
@@ -160,6 +163,10 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // Motif de refus saisi par le commercial (posé en contested, effacé à la revalidation).
   disputeComment: text("dispute_comment"),
   invoicePath: text("invoice_path"),
+  // Statut TVA FIGÉ au dépôt de la facture (null = pas encore figé → on lit le live
+  // billing_info). Une fois la facture déposée, le paiement DOIT suivre ce snapshot
+  // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
+  vatEligible: integer("vat_eligible", { mode: "boolean" }),
   total: real("total").notNull().default(0),
   createdAt: text("created_at")
     .notNull()

@@ -30,7 +30,8 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const billing  = new Map((await billingRepo.findAll()).map(b => [b.crmuserId, b]));
     return accepted.map(s => {
       const b   = billing.get(s.commercialId);
-      const vat = b?.vatEligible ?? true;
+      // TVA figée au dépôt de facture (snapshot relevé) → sinon live billing_info.
+      const vat = s.vatEligible ?? b?.vatEligible ?? true;
       return {
         id:             s.id,
         commercialId:   s.commercialId,

@@ -23,7 +23,11 @@ export function commissionsRouter(service: StatementService) {
       from: from || undefined,
       to:   to   || undefined,
     });
-    return c.json(rows, 200);
+    // Périmètre manager : 'affiliate' → affiliés (id_affiliate>0), 'internal' → internes.
+    const { scope } = c.get('identity');
+    const scoped = scope === 'all' ? rows
+      : rows.filter(r => scope === 'affiliate' ? r.idAffiliate > 0 : r.idAffiliate === 0);
+    return c.json(scoped, 200);
   });
 
   // Live (pending) d'une personne : devis pas encore sur un relevé.

@@ -32,6 +32,7 @@ export type LedgerRow = FeeItem & {
   statementStatus: StatementStatus;
   commercialId:    number;
   commercialName:  string;
+  idAffiliate:     number;
 };
 
 // leftJoin yields one row per (statement, item); the item is null when a
@@ -65,9 +66,11 @@ export class StatementRepository {
           id:             commissionStatements.id,
           commercialId:   commissionStatements.commercialId,
           commercialName: commissionStatements.commercialName,
+          idAffiliate:    commissionStatements.idAffiliate,
           status:         commissionStatements.status,
           disputeComment: commissionStatements.disputeComment,
           invoicePath:    commissionStatements.invoicePath,
+          vatEligible:    commissionStatements.vatEligible,
           total:          commissionStatements.total,
           createdAt:      commissionStatements.createdAt,
           itemCount:      sql<number>`count(${feeItems.id})`.as('item_count'),
@@ -198,6 +201,7 @@ export class StatementRepository {
         statementStatus: commissionStatements.status,
         commercialId:   commissionStatements.commercialId,
         commercialName: commissionStatements.commercialName,
+        idAffiliate:    commissionStatements.idAffiliate,
       })
       .from(feeItems)
       .innerJoin(commissionStatements, eq(feeItems.statementId, commissionStatements.id))
@@ -209,6 +213,7 @@ export class StatementRepository {
       statementStatus: r.statementStatus,
       commercialId:    r.commercialId,
       commercialName:  r.commercialName,
+      idAffiliate:     r.idAffiliate,
     }));
   }
 
@@ -216,12 +221,13 @@ export class StatementRepository {
     commercialId: number,
     commercialName: string,
     items: FeeItemInput[],
+    idAffiliate = 0,
   ): Promise<StatementWithItems> {
     const total = items.reduce((s, i) => s + i.amount, 0);
 
     const [statement] = await this.db
       .insert(commissionStatements)
-      .values({ commercialId, commercialName, total, status: 'generated' })
+      .values({ commercialId, commercialName, idAffiliate, total, status: 'generated' })
       .returning();
 
     let createdItems: FeeItem[] = [];
@@ -253,10 +259,12 @@ export class StatementRepository {
     return row ?? null;
   }
 
-  async updateInvoicePath(id: number, invoicePath: string): Promise<Statement | null> {
+  async updateInvoicePath(id: number, invoicePath: string, vatEligible?: boolean): Promise<Statement | null> {
+    // vatEligible fourni = on FIGE le statut TVA au dépôt de la facture (sinon inchangé).
+    const fields = vatEligible === undefined ? { invoicePath } : { invoicePath, vatEligible };
     const [row] = await this.db
       .update(commissionStatements)
-      .set({ invoicePath })
+      .set(fields)
       .where(eq(commissionStatements.id, id))
       .returning();
     return row ?? null;

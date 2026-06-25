@@ -6,7 +6,7 @@ import type { StatementService } from '../application/statement-service';
 import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
-import type { HonoEnv } from '../middleware/auth';
+import type { HonoEnv, Scope } from '../middleware/auth';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 
@@ -27,6 +27,12 @@ function requireNonAdmin(c: Context<HonoEnv>): Response | null {
   return c.get('identity').role === 'admin' ? c.json(FORBIDDEN, 403) : null;
 }
 
+// Périmètre admin : 'all' voit tout ; 'affiliate' = relevés affiliés (id_affiliate>0) ;
+// 'internal' = relevés internes (id_affiliate=0). Un manager ne sort jamais du sien.
+function inScope(scope: Scope, idAffiliate: number): boolean {
+  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : idAffiliate === 0);
+}
+
 // Loads a statement the caller may access (admin, or its owner). Returns the
 // statement, or a Response (404 / 403) to short-circuit with.
 async function loadOwnedStatement(
@@ -37,7 +43,12 @@ async function loadOwnedStatement(
   const identity  = c.get('identity');
   const statement = await service.findById(id);
   if (!statement) return c.json({ error: 'Not found' }, 404);
-  if (identity.role !== 'admin' && statement.commercialId !== identity.id) return c.json(FORBIDDEN, 403);
+  if (identity.role === 'admin') {
+    // Un manager ne peut ouvrir/agir que sur un relevé de son périmètre.
+    if (!inScope(identity.scope, statement.idAffiliate)) return c.json(FORBIDDEN, 403);
+  } else if (statement.commercialId !== identity.id) {
+    return c.json(FORBIDDEN, 403);
+  }
   return statement;
 }
 
@@ -62,7 +73,14 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // The commercial/affilié only ever sees their VALIDATED/ACCEPTED statement
   // (or null). Generated ones are admin-only and invisible until validated.
   router.get('/current', async (c) => {
-    return requireNonAdmin(c) ?? c.json(await service.visibleStatement(c.get('identity')), 200);
+    const denied = requireNonAdmin(c);
+    if (denied) return denied;
+    const st = await service.visibleStatement(c.get('identity'));
+    if (!st) return c.json(null, 200);
+    // Statut TVA effectif (figé au dépôt facture, sinon live billing) → l'appel à
+    // facture l'utilise pour n'afficher TVA/TTC que si le payé est assujetti.
+    const billing = await billingRepo.findByCrmuser(st.commercialId);
+    return c.json({ ...st, vatEligible: st.vatEligible ?? billing?.vatEligible ?? true }, 200);
   });
 
   router.get('/current/enrich', async (c) => {
@@ -83,10 +101,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   router.get('/', async (c) => {
     const identity = c.get('identity');
-    const statements = identity.role === 'admin'
-      ? await service.findAll()
-      : await service.findByUser(identity.id);
-    return c.json(statements, 200);
+    if (identity.role !== 'admin') return c.json(await service.findByUser(identity.id), 200);
+    const all = await service.findAll();
+    // Un manager ne voit que les relevés de SON périmètre (affilié / interne).
+    return c.json(all.filter(s => inScope(identity.scope, s.idAffiliate)), 200);
   });
 
   // Admin (re)génère le relevé d'une personne. Feed unifié clé sur crmuser_id :
@@ -94,14 +112,16 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.post(
     '/generate',
     zValidator('json', z.object({
-      crmuser_id: z.number(),
-      name:       z.string().min(1),
+      crmuser_id:   z.number(),
+      name:         z.string().min(1),
+      id_affiliate: z.number().optional(),   // population (0 interne, >0 affilié) → périmètre + filtrage
     })),
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
-      const { crmuser_id, name } = c.req.valid('json');
-      const st = await service.generateForPerson(crmuser_id, name);
+      const { crmuser_id, name, id_affiliate = 0 } = c.req.valid('json');
+      if (!inScope(c.get('identity').scope, id_affiliate)) return c.json(FORBIDDEN, 403);
+      const st = await service.generateForPerson(crmuser_id, name, id_affiliate);
       // null = aucune commission → pas de relevé créé (skip).
       return c.json(st, st ? 201 : 200);
     },
@@ -122,13 +142,17 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.post(
     '/generate-all',
     zValidator('json', z.object({
-      people: z.array(z.object({ crmuser_id: z.number(), name: z.string().min(1) })).min(1).max(200),
+      people: z.array(z.object({
+        crmuser_id: z.number(), name: z.string().min(1), id_affiliate: z.number().optional(),
+      })).min(1).max(200),
     })),
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
-      const { people } = c.req.valid('json');
-      const tally = await service.generateBatch(people.map(p => ({ crmuserId: p.crmuser_id, name: p.name })));
+      const scope = c.get('identity').scope;
+      // On ne génère que les gens du périmètre du manager (silencieusement filtré).
+      const people = c.req.valid('json').people.filter(p => inScope(scope, p.id_affiliate ?? 0));
+      const tally = await service.generateBatch(people.map(p => ({ crmuserId: p.crmuser_id, name: p.name, idAffiliate: p.id_affiliate ?? 0 })));
       return c.json(tally, 200);
     },
   );
@@ -137,14 +161,20 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   router.get('/:id', async (c) => {
     const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));
-    return loaded instanceof Response ? loaded : c.json(loaded, 200);
+    if (loaded instanceof Response) return loaded;
+    // Statut TVA EFFECTIF : figé (snapshot au dépôt facture) sinon live billing_info.
+    // Permet à l'admin/manager de voir le bon traitement (TTC vs HT non-assujetti).
+    const billing = await billingRepo.findByCrmuser(loaded.commercialId);
+    const vatEligible = loaded.vatEligible ?? billing?.vatEligible ?? true;
+    return c.json({ ...loaded, vatEligible }, 200);
   });
 
   router.delete('/:id', async (c) => {
     const denied = requireAdmin(c);
     if (denied) return denied;
-    const deleted = await service.delete(Number(c.req.param('id')));
-    if (!deleted) return c.json({ error: 'Not found' }, 404);
+    const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
+    if (loaded instanceof Response) return loaded;
+    await service.delete(loaded.id);
     return c.body(null, 204);
   });
 
@@ -168,21 +198,18 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
-      const id     = Number(c.req.param('id'));
+      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
+      if (loaded instanceof Response) return loaded;
       const status = c.req.valid('json').status;
 
       // A statement can only be paid once a conforming invoice has been uploaded
       // (invoicePath is set by the invoice route after its OCR check). Since that
       // upload requires the statement to be 'validated', this also guarantees the
       // statement went through validation.
-      if (status === 'paid') {
-        const statement = await service.findById(id);
-        if (!statement) return c.json({ error: 'Not found' }, 404);
-        if (!statement.invoicePath)
-          return c.json({ error: 'Une facture conforme doit être déposée avant le paiement' }, 400);
-      }
+      if (status === 'paid' && !loaded.invoicePath)
+        return c.json({ error: 'Une facture conforme doit être déposée avant le paiement' }, 400);
 
-      const updated = await service.updateStatus(id, status);
+      const updated = await service.updateStatus(loaded.id, status);
       if (!updated) return c.json({ error: 'Not found' }, 404);
       return c.json(updated, 200);
     },
@@ -240,12 +267,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
-      const statement = await service.findById(Number(c.req.param('id')));
-      if (!statement) return c.json({ error: 'Not found' }, 404);
-      if (statement.status !== 'generated' && statement.status !== 'contested')
+      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
+      if (loaded instanceof Response) return loaded;
+      if (loaded.status !== 'generated' && loaded.status !== 'contested')
         return c.json({ error: "Seules les lignes d'un relevé à valider ou contesté sont modifiables" }, 400);
       const { amount, comment } = c.req.valid('json');
-      const item = await service.editFeeItem(statement.id, Number(c.req.param('itemId')), amount, comment);
+      const item = await service.editFeeItem(loaded.id, Number(c.req.param('itemId')), amount, comment);
       if (!item) return c.json({ error: 'Not found' }, 404);
       return c.json(item, 200);
     },
@@ -259,8 +286,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     async (c) => {
       const denied = requireAdmin(c);
       if (denied) return denied;
+      const loaded = await loadOwnedStatement(c, service, Number(c.req.param('id')));  // 404/403 hors périmètre
+      if (loaded instanceof Response) return loaded;
       const { reviewed } = c.req.valid('json');
-      const item = await service.setFeeItemReviewed(Number(c.req.param('id')), Number(c.req.param('itemId')), reviewed);
+      const item = await service.setFeeItemReviewed(loaded.id, Number(c.req.param('itemId')), reviewed);
       if (!item) return c.json({ error: 'Not found' }, 404);
       return c.json(item, 200);
     },
@@ -301,17 +330,20 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     // vatEligible (depuis les infos de facturation du payé) : un non-assujetti
     // (293 B) facture en HT seul → on n'exige pas de TTC. Défaut = assujetti.
     const billing = await billingRepo.findByCrmuser(loaded.commercialId);
+    const vatEligible = billing?.vatEligible ?? true;
     const expected = {
       totalHt:     loaded.total,
       lines:       loaded.items.map(it => ({ label: it.label, amountHt: it.amount })),
-      vatEligible: billing?.vatEligible ?? true,
+      vatEligible,
     };
     const ocr = await invoiceBackend.analyze(storedPath, expected);
     if (!ocr.match) {
       return c.json({ error: 'Facture non conforme', ocr }, 422);
     }
 
-    const updated = await service.updateInvoicePath(loaded.id, storedPath);
+    // Dépôt OK → on FIGE le statut TVA sur le relevé : la facture a été émise et
+    // OCR-vérifiée selon ce statut, le paiement devra le suivre (plus de live).
+    const updated = await service.updateInvoicePath(loaded.id, storedPath, vatEligible);
     return c.json({ ...updated, ocr }, 200);
   });
 
