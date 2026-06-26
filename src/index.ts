@@ -4,6 +4,7 @@ import { CrmClient } from './infrastructure/crm-client';
 import { analyzeInvoice } from './application/ocr-service';
 import { buildApp } from './app';
 import type { InvoiceBackend } from './routes/statements';
+import type { Bindings } from './middleware/auth';
 
 await Bun.write('./uploads/invoices/.gitkeep', '');
 
@@ -33,5 +34,7 @@ const app = buildApp({
 
 export default {
   port: 3000,
-  fetch: app.fetch,
+  // Serveur LOCAL : mode dev explicite → la bannière dev (tokens non vérifiés)
+  // fonctionne. La prod (worker) ne pose jamais AUTH_MODE → SSO vérifié.
+  fetch: (req: Request) => app.fetch(req, { AUTH_MODE: 'dev' } as Bindings),
 };

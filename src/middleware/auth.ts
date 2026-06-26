@@ -38,8 +38,11 @@ export type Bindings = {
   CRM_BASE_URL:              string;
   CRM_API_TOKEN:             string;
   FRONTEND_URL?:             string;
-  IDP_AUTH?:                 string;   // 'true' ⇒ active la vérif SSO `id_at` (kill-switch)
-  ALLOW_DEV_AUTH?:           string;   // 'true' ⇒ accepte AUSSI les tokens dev (.dev) pour les démos
+  // Auth FAIL-CLOSED : par défaut (non posé) = SSO vérifié OBLIGATOIRE, aucun
+  // fallback non-vérifié. 'dev' = accepte les tokens NON vérifiés (local/test
+  // UNIQUEMENT — le worker ne pose jamais ce flag).
+  AUTH_MODE?:                string;
+  ALLOW_DEV_AUTH?:           string;   // 'true' ⇒ accepte AUSSI les tokens .dev (démos, par-dessus le SSO)
 
   COMPANY_NAME?:             string;   // compte débiteur entreprise (fichier SEPA)
   COMPANY_IBAN?:             string;
@@ -229,38 +232,39 @@ export async function authMiddleware(
   c: { req: { header: (k: string) => string | undefined }; env: Bindings; set: (k: string, v: unknown) => void; json: (b: unknown, s: number) => Response },
   next: () => Promise<void>,
 ): Promise<Response | void> {
-  // 1) SSO (si activé) : access token Fees en Bearer, vérifié (JWKS). Présent ⇒ on
-  //    s'y tient (pas de fallback silencieux vers un token non vérifié). Le flag
-  //    IDP_AUTH est un kill-switch : off ⇒ comportement dev/Bearer actuel.
-  if (c.env?.IDP_AUTH === 'true') {
-    const token = bearerFrom(c.req.header('Authorization'));
-    if (token) {
-      // Démo : token dev (non signé, suffixe « .dev ») accepté UNIQUEMENT si
-      // ALLOW_DEV_AUTH. N'altère PAS le SSO : les vrais access tokens restent
-      // vérifiés via JWKS ci-dessous (un token .dev ne passerait jamais la vérif).
-      if (c.env?.ALLOW_DEV_AUTH === 'true' && token.endsWith('.dev')) {
-        const dev = resolveIdentity(`Bearer ${token}`);
-        if (dev) { c.set('identity', dev); return await next(); }
-      }
-      try {
-        const identity = await identityFromToken(token, c.env);
-        if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
-        c.set('identity', identity);
-        return await next();
-      } catch (e) {
-        // CRM indispo : 503 (et non 401) → le front ne tente PAS un refresh inutile.
-        if (e instanceof CrmUnavailableError)
-          return c.json({ error: 'Service temporairement indisponible (CRM)' }, 503) as Response;
-        throw e;
-      }
-    }
+  const authHeader = c.req.header('Authorization');
+
+  // MODE DEV explicite (local/test UNIQUEMENT) : identité depuis le Bearer NON
+  // vérifié (ou TEST_JWT). Le worker de prod ne pose JAMAIS AUTH_MODE → jamais ici.
+  if (c.env?.AUTH_MODE === 'dev') {
+    const devRaw = c.env?.TEST_JWT ?? c.env?.COMMERCIAL_DEV_IDENTITY;
+    const identity = resolveIdentity(authHeader, devRaw);
+    if (!identity) return c.json({ error: 'Non authentifié' }, 401) as Response;
+    c.set('identity', identity);
+    return await next();
   }
 
-  // 2) Transition/dev : identité de dev OU Bearer NON vérifié (à retirer une fois
-  //    le SSO en place partout).
-  const devRaw = c.env?.TEST_JWT ?? c.env?.COMMERCIAL_DEV_IDENTITY;
-  const identity = resolveIdentity(c.req.header('Authorization'), devRaw);
-  if (!identity) return c.json({ error: 'Non authentifié' }, 401) as Response;
-  c.set('identity', identity);
-  await next();
+  // DÉFAUT (fail-closed) : SSO vérifié OBLIGATOIRE. Pas de fallback non-vérifié —
+  // oublier/retirer un flag = verrouillé, jamais ouvert.
+  const token = bearerFrom(authHeader);
+  if (!token) return c.json({ error: 'Non authentifié' }, 401) as Response;
+
+  // Démo (y compris en prod) : tokens .dev acceptés EN PLUS du SSO si ALLOW_DEV_AUTH.
+  // Les vrais access tokens restent vérifiés (un .dev ne passe jamais la vérif JWKS).
+  if (c.env?.ALLOW_DEV_AUTH === 'true' && token.endsWith('.dev')) {
+    const dev = resolveIdentity(`Bearer ${token}`);
+    if (dev) { c.set('identity', dev); return await next(); }
+  }
+
+  try {
+    const identity = await identityFromToken(token, c.env);
+    if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
+    c.set('identity', identity);
+    return await next();
+  } catch (e) {
+    // CRM indispo : 503 (et non 401) → le front ne tente PAS un refresh inutile.
+    if (e instanceof CrmUnavailableError)
+      return c.json({ error: 'Service temporairement indisponible (CRM)' }, 503) as Response;
+    throw e;
+  }
 }

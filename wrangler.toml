@@ -9,11 +9,10 @@ tsconfig = "tsconfig.worker.json"
 # localhost:5173 est déjà ajouté en dur côté worker.ts.
 [vars]
 FRONTEND_URL = "https://payments.groupeverlaine.com,https://fees.groupeverlaine.com"
-# Kill-switch SSO : "true" active la vérif du cookie `id_at` ; sinon comportement
-# actuel (dev/Bearer). Repasser à "false" + redeploy = rollback instantané.
-IDP_AUTH = "true"
-# Démos : "true" ⇒ le worker accepte AUSSI les tokens dev (.dev) de la bannière
-# (en plus du SSO, qui reste vérifié). ⚠️ Permet d'impersonner n'importe quel rôle
+# Auth FAIL-CLOSED : par défaut (rien à poser) = SSO vérifié OBLIGATOIRE. On ne pose
+# JAMAIS AUTH_MODE="dev" ici (ce serait accepter des tokens non vérifiés en prod).
+# Démos en prod : "true" ⇒ le worker accepte AUSSI les tokens .dev de la bannière
+# (par-dessus le SSO, qui reste vérifié). ⚠️ Permet d'impersonner n'importe quel rôle
 # (dont DAF/paiement) → à remettre à "false" + redeploy après la démo.
 ALLOW_DEV_AUTH = "true"
 

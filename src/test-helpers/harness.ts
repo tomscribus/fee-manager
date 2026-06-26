@@ -79,7 +79,8 @@ export async function req(
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (payload !== undefined) headers['Content-Type'] = 'application/json';
-  return app.request(path, { method, headers, body: payload !== undefined ? JSON.stringify(payload) : undefined }, {});
+  // Mode dev (identités forgées non vérifiées) — comme le serveur local.
+  return app.request(path, { method, headers, body: payload !== undefined ? JSON.stringify(payload) : undefined }, { AUTH_MODE: 'dev' });
 }
 
 // Corps JSON typé (res.json() est `unknown` en strict).
