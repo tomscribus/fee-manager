@@ -1,12 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
-import type { HonoEnv } from '../middleware/auth';
+import { inScope, type HonoEnv, type Scope } from '../middleware/auth';
 import type { StatementService } from '../application/statement-service';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 import { buildSepaXml, type SepaDebtor, type SepaPayment } from '../application/sepa';
 import { round2, TVA_RATE } from '../lib/money';
-import { canTransition } from '../domain/statement-status';
 
 type PayableRow = {
   id: number; commercialId: number; commercialName: string;
@@ -24,9 +23,9 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     return next();
   });
 
-  // Relevés acceptés → lignes payables (montant = TTC si assujetti, sinon HT).
-  async function payableRows(): Promise<PayableRow[]> {
-    const accepted = (await service.findAll()).filter(s => s.status === 'accepted');
+  // Relevés acceptés DU PÉRIMÈTRE → lignes payables (montant = TTC si assujetti, sinon HT).
+  async function payableRows(scope: Scope): Promise<PayableRow[]> {
+    const accepted = (await service.findAll()).filter(s => s.status === 'accepted' && inScope(scope, s.idAffiliate));
     const billing  = new Map((await billingRepo.findAll()).map(b => [b.crmuserId, b]));
     return accepted.map(s => {
       const b   = billing.get(s.commercialId);
@@ -48,7 +47,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
 
   // Liste « à payer » (IBAN masqué). Les payés sans IBAN sont signalés.
   router.get('/pending', async (c) => {
-    const rows = await payableRows();
+    const rows = await payableRows(c.get('identity').scope);
     return c.json({
       company: { name: company.name, configured: !!company.iban },
       data: rows.map(r => ({
@@ -67,7 +66,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
       return c.json({ error: "Compte débiteur de l'entreprise non configuré (COMPANY_IBAN/BIC)" }, 503);
     }
     const ids  = new Set(c.req.valid('json').statementIds);
-    const rows = (await payableRows()).filter(r => ids.has(r.id));
+    const rows = (await payableRows(c.get('identity').scope)).filter(r => ids.has(r.id));
     if (rows.length === 0) return c.json({ error: 'Aucun relevé accepté correspondant' }, 400);
     const missing = rows.filter(r => !r.iban);
     if (missing.length) return c.json({ error: 'IBAN manquant', payees: missing.map(m => m.commercialName) }, 400);
@@ -89,17 +88,21 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     });
   });
 
-  // Marque les relevés sélectionnés comme payés (accepted → paid, facture requise).
+  // Marque les relevés sélectionnés comme payés (accepted → paid, facture requise,
+  // dans le périmètre). Transition ATOMIQUE (anti double-paiement) ; les ids non
+  // payables sont renvoyés dans `skipped` (plus de swallow silencieux).
   router.post('/mark-paid', zValidator('json', idsSchema), async (c) => {
+    const scope = c.get('identity').scope;
     let paid = 0;
+    const skipped: number[] = [];
     for (const id of c.req.valid('json').statementIds) {
       const st = await service.findById(id);
-      if (st && canTransition(st.status, 'paid') && st.invoicePath) {
-        await service.updateStatus(id, 'paid');
-        paid++;
-      }
+      if (!st || !st.invoicePath || !inScope(scope, st.idAffiliate)) { skipped.push(id); continue; }
+      // Conditionnel sur `accepted` : deux mark-paid concurrents → un seul réussit.
+      const ok = await service.transition(id, 'accepted', 'paid');
+      if (ok) paid++; else skipped.push(id);
     }
-    return c.json({ ok: true, paid });
+    return c.json({ ok: skipped.length === 0, paid, skipped });
   });
 
   return router;

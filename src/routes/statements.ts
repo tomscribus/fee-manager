@@ -5,7 +5,7 @@ import type { OcrResult, Expected } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
 import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
-import type { HonoEnv, Scope } from '../middleware/auth';
+import { inScope, type HonoEnv } from '../middleware/auth';
 import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
 import { canTransition, isEditable, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
 import type { CrmClient } from '../infrastructure/crm-client';
@@ -16,12 +16,6 @@ export type InvoiceBackend = {
   analyze(pathOrKey: string, expected: Expected): Promise<OcrResult>;
   retrieve(pathOrKey: string): Promise<{ stream: ReadableStream; contentType: string } | null>;
 };
-
-// Périmètre admin : 'all' voit tout ; 'affiliate' = relevés affiliés (id_affiliate>0) ;
-// 'internal' = relevés internes (id_affiliate=0). Un manager ne sort jamais du sien.
-function inScope(scope: Scope, idAffiliate: number): boolean {
-  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : idAffiliate === 0);
-}
 
 export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend, billingRepo: BillingRepository) {
   const router = new Hono<HonoEnv>();

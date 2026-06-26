@@ -1,0 +1,58 @@
+// Chemin argent — mark-paid : atomicité (anti double-paiement), facture requise,
+// périmètre, réservé au DAF, et reporting des ids ignorés.
+import { test, expect } from 'bun:test';
+import { commissionStatements } from '../infrastructure/db/schema';
+import { makeApp, req, body, DAF, tok } from '../test-helpers/harness';
+import type { Db } from '../infrastructure/db/client';
+
+type Mark = { ok: boolean; paid: number; skipped: number[] };
+
+async function seedAccepted(db: Db, extra: Record<string, unknown> = {}): Promise<number> {
+  const [s] = await db.insert(commissionStatements).values(
+    { commercialId: 42, commercialName: 'C', idAffiliate: 0, status: 'accepted', total: 100, invoicePath: 'inv.pdf', ...extra },
+  ).returning();
+  return s.id;
+}
+
+test('mark-paid : accepté + facture → payé', async () => {
+  const { app, db } = makeApp();
+  const id = await seedAccepted(db);
+  const res = await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [id] });
+  expect(res.status).toBe(200);
+  const b = await body<Mark>(res);
+  expect(b.paid).toBe(1);
+  expect(b.skipped).toEqual([]);
+});
+
+test('mark-paid : double appel → UN SEUL paiement (transition atomique)', async () => {
+  const { app, db } = makeApp();
+  const id = await seedAccepted(db);
+  await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [id] });           // 1er → payé
+  const b = await body<Mark>(await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [id] }));  // 2e
+  expect(b.paid).toBe(0);
+  expect(b.skipped).toEqual([id]);
+});
+
+test('mark-paid : sans facture → ignoré (skipped)', async () => {
+  const { app, db } = makeApp();
+  const id = await seedAccepted(db, { invoicePath: null });
+  const b = await body<Mark>(await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [id] }));
+  expect(b.paid).toBe(0);
+  expect(b.skipped).toEqual([id]);
+});
+
+test('mark-paid : hors périmètre → ignoré', async () => {
+  const { app, db } = makeApp();
+  const id = await seedAccepted(db, { idAffiliate: 0 });   // interne
+  const payerAff = tok({ crmuser_id: 1, role: 'admin', scope: 'affiliate', roles: ['DAF'], canPay: true });
+  const b = await body<Mark>(await req(app, 'POST', '/api/payments/mark-paid', payerAff, { statementIds: [id] }));
+  expect(b.paid).toBe(0);          // interne, hors du périmètre affilié du payeur
+  expect(b.skipped).toEqual([id]);
+});
+
+test('mark-paid : réservé au DAF (admin non-DAF → 403)', async () => {
+  const { app, db } = makeApp();
+  const id = await seedAccepted(db);
+  const admin = tok({ crmuser_id: 1, role: 'admin', scope: 'all', roles: ['admin'] });
+  expect((await req(app, 'POST', '/api/payments/mark-paid', admin, { statementIds: [id] })).status).toBe(403);
+});

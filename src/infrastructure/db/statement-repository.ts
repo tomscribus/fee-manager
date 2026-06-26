@@ -251,6 +251,19 @@ export class StatementRepository {
     return row ?? null;
   }
 
+  // Transition CONDITIONNELLE au statut courant (anti-TOCTOU) : ne passe à `to` que
+  // si le relevé est ENCORE en `from`. Retourne true si la transition a eu lieu —
+  // deux appels concurrents (ex. double mark-paid) → un seul réussit.
+  async transition(id: number, from: StatementStatus, to: StatementStatus): Promise<boolean> {
+    const fields = to === 'validated' ? { status: to, disputeComment: null } : { status: to };
+    const rows = await this.db
+      .update(commissionStatements)
+      .set(fields)
+      .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, from)))
+      .returning({ id: commissionStatements.id });
+    return rows.length > 0;
+  }
+
   // Commercial refuses their validated statement with a reason → contested.
   async refuse(id: number, comment: string): Promise<Statement | null> {
     const [row] = await this.db

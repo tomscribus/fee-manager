@@ -158,6 +158,9 @@ export class StatementService {
   updateStatus(id: number, status: Parameters<StatementRepository['updateStatus']>[1]) {
     return this.statementRepo.updateStatus(id, status);
   }
+  transition(id: number, from: StatementStatus, to: StatementStatus) {
+    return this.statementRepo.transition(id, from, to);
+  }
   refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
   updateInvoicePath(id: number, path: string, vatEligible?: boolean) { return this.statementRepo.updateInvoicePath(id, path, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }

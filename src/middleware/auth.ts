@@ -5,6 +5,12 @@ import type { StatementWithItems } from '../infrastructure/db/statement-reposito
 // affilié → ne voit que les relevés affiliés), 'internal' (manager interne).
 export type Scope = 'all' | 'affiliate' | 'internal';
 
+// Un relevé (par son id_affiliate : 0 = interne, >0 = affilié) est-il dans le
+// périmètre donné ? Source unique (routes statements ET payments).
+export function inScope(scope: Scope, idAffiliate: number): boolean {
+  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : idAffiliate === 0);
+}
+
 export type Identity = {
   id:     number;
   name:   string;
