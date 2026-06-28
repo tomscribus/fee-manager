@@ -22,7 +22,7 @@ async function setup() {
   const [s2] = await seed.insert(commissionStatements).values(
     { commercialId: 99, commercialName: 'Affilié', idAffiliate: 5, status: 'generated', total: 200 },
   ).returning();
-  return { app, s1Id: s1.id, s2Id: s2.id };
+  return { app, db: seed, s1Id: s1.id, s2Id: s2.id };
 }
 
 // ── Routes ADMIN-only : commercial → 403 ────────────────────────────────────
@@ -126,9 +126,15 @@ test('statements commercial-only : admin → 403 (toutes les routes)', async () 
   for (const [m, p, b] of routes) expect((await req(app, m, p, ADMIN, b)).status).toBe(403);
 });
 
-// Correctif #1 : POST /:id/fee-items applique désormais le périmètre (loadStatement).
+// POST /:id/fee-items applique le périmètre (loadStatement) ET l'éditabilité.
 test('fee-items : périmètre manager appliqué', async () => {
-  const { app, s1Id } = await setup();   // s1 = interne (id_affiliate 0)
-  expect((await req(app, 'POST', `/api/statements/${s1Id}/fee-items`, MGR_INT, { label: 'x', amount: 1 })).status).toBe(201);  // interne : dans le périmètre
-  expect((await req(app, 'POST', `/api/statements/${s1Id}/fee-items`, MGR_AFF, { label: 'x', amount: 1 })).status).toBe(403);  // affilié : hors périmètre
+  const { app, db, s1Id } = await setup();   // s1 = interne VALIDÉ (non éditable)
+  // Relevé interne ÉDITABLE (generated) pour tester le périmètre indépendamment de l'éditabilité.
+  const [s3] = await db.insert(commissionStatements).values(
+    { commercialId: 42, commercialName: 'Commercial', idAffiliate: 0, status: 'generated', total: 0 },
+  ).returning();
+  expect((await req(app, 'POST', `/api/statements/${s3.id}/fee-items`, MGR_INT, { label: 'x', amount: 1 })).status).toBe(201);  // interne + éditable : OK
+  expect((await req(app, 'POST', `/api/statements/${s3.id}/fee-items`, MGR_AFF, { label: 'x', amount: 1 })).status).toBe(403);  // affilié : hors périmètre
+  // Garde éditabilité : on ne peut PAS ajouter une ligne à un relevé validé (intégrité du montant après lock).
+  expect((await req(app, 'POST', `/api/statements/${s1Id}/fee-items`, MGR_INT, { label: 'x', amount: 1 })).status).toBe(400);
 });

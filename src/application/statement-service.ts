@@ -110,8 +110,11 @@ export class StatementService {
   async generateBatch(
     targets: { crmuserId: number; name: string; idAffiliate?: number }[],
     concurrency = 8,
-  ): Promise<{ created: number; skipped: number; failed: number }> {
+  ): Promise<{ created: number; skipped: number; failed: number; failures: { crmuserId: number; name: string; error: string }[] }> {
     const tally = { created: 0, skipped: 0, failed: 0 };
+    // On garde QUI a échoué (pas juste un compteur) : un run de paiement ne doit
+    // pas droper des commerciaux en silence — l'admin doit pouvoir relancer le set.
+    const failures: { crmuserId: number; name: string; error: string }[] = [];
     let i = 0;
     const worker = async () => {
       while (i < targets.length) {
@@ -119,13 +122,16 @@ export class StatementService {
         try {
           const st = await this.generateForPerson(t.crmuserId, t.name, t.idAffiliate ?? 0);
           tally[st ? 'created' : 'skipped']++;
-        } catch {
+        } catch (err) {
           tally.failed++;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`generateBatch: échec crmuser ${t.crmuserId} (${t.name}) — ${msg}`);
+          failures.push({ crmuserId: t.crmuserId, name: t.name, error: msg });
         }
       }
     };
     await Promise.all(Array.from({ length: concurrency }, worker));
-    return tally;
+    return { ...tally, failures };
   }
 
   // Admin overrides a fee line amount with a justification (the route restricts

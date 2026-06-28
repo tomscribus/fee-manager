@@ -212,8 +212,11 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     requireAdmin,
     loadStatement,
     async (c) => {
+      const loaded = c.get('statement')!;
+      if (!isEditable(loaded.status))
+        return c.json({ error: "On ne peut ajouter une ligne qu'à un relevé à valider ou contesté" }, 400);
       const { label, amount } = c.req.valid('json');
-      const item = await service.addFeeItem(c.get('statement')!.id, { type: 'manual', label, amount });
+      const item = await service.addFeeItem(loaded.id, { type: 'manual', label, amount });
       return c.json(item, 201);
     },
   );

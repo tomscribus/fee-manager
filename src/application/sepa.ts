@@ -15,7 +15,11 @@ const cleanIban = (s: string) => s.replace(/\s+/g, '').toUpperCase();
 export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): string {
   const now      = new Date();
   const stamp    = now.getTime();
-  const msgId    = `FEEMGR-${stamp}`;
+  // Suffixe aléatoire : deux exports dans la même milliseconde (ou un re-download)
+  // ne doivent pas produire le même MsgId/EndToEndId — certaines banques rejettent
+  // ou dédupliquent (donc perdent) un MsgId déjà vu.
+  const uid      = crypto.randomUUID().split('-')[0];
+  const msgId    = `FEEMGR-${stamp}-${uid}`;
   const created  = now.toISOString().slice(0, 19);
   const execDate = now.toISOString().slice(0, 10);
   const total    = payments.reduce((s, p) => s + p.amount, 0);
@@ -23,7 +27,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
 
   const txs = payments.map((p, i) => `
       <CdtTrfTxInf>
-        <PmtId><EndToEndId>FEEMGR-${stamp}-${i + 1}</EndToEndId></PmtId>
+        <PmtId><EndToEndId>${msgId}-${i + 1}</EndToEndId></PmtId>
         <Amt><InstdAmt Ccy="EUR">${amt(p.amount)}</InstdAmt></Amt>${p.bic ? `
         <CdtrAgt><FinInstnId><BIC>${cleanIban(p.bic)}</BIC></FinInstnId></CdtrAgt>` : ''}
         <Cdtr><Nm>${esc(p.name)}</Nm></Cdtr>

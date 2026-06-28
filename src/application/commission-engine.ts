@@ -48,6 +48,10 @@ export class CommissionEngine {
   // The CRM paginates ({ data, total, page, pages, per_page }); fetch every page so
   // commercials/affiliates with more than one page of estimates aren't truncated.
   private async fetchEstimates(url: string): Promise<RuleRecord[]> {
+    // Garde-fous : un CRM qui annonce un `pages` énorme (ou ne décrémente jamais)
+    // ferait boucler sans fin → on plafonne et on s'arrête sur une page vide.
+    // per_page=200 × 50 = 10 000 devis/commercial, très au-dessus du réel.
+    const MAX_PAGES = 50;
     const all: RuleRecord[] = [];
     let page  = 1;
     let pages = 1;
@@ -55,10 +59,13 @@ export class CommissionEngine {
       const pageUrl = new URL(url);
       pageUrl.searchParams.set('page', String(page));
       const json = await this.crm.request<{ data?: RuleRecord[]; pages?: number }>(pageUrl.toString());
-      all.push(...(json.data ?? []));
+      const rows = json.data ?? [];
+      all.push(...rows);
       pages = json.pages ?? 1;
+      if (rows.length === 0) break;   // sécurité : page vide → on arrête même si `pages` dit le contraire
       page += 1;
-    } while (page <= pages);
+    } while (page <= pages && page <= MAX_PAGES);
+    if (pages > MAX_PAGES) console.error(`fetchEstimates: plafond ${MAX_PAGES} pages atteint (CRM annonce ${pages}) pour ${url}`);
     return all;
   }
 }
