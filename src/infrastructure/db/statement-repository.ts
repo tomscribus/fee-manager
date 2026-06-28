@@ -302,8 +302,9 @@ export class StatementRepository {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
-  // D1 caps SQL variables at 100 per statement; toRow produces 16 columns → max 6 rows per INSERT.
-  private static readonly CHUNK_SIZE = Math.floor(100 / 16);
+  // D1 plafonne les variables SQL par requête (plafond effectif ~90, < 100 nominal).
+  // toRow produit 16 colonnes → on insère au plus 5 lignes par INSERT (5×16 = 80, marge).
+  private static readonly CHUNK_SIZE = 5;
 
   private async insertFeeItemsChunked(db: Db, statementId: number, items: FeeItemInput[]): Promise<FeeItem[]> {
     const rows   = items.map(i => this.toRow(statementId, i));

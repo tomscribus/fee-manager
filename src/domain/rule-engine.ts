@@ -105,10 +105,13 @@ export class RuleEngine {
       // Ligne de calcul : la 1re qui produit > 0, sinon la 1re ligne (cas ≤ 0 consommé).
       const line = this.findPrimaryLine(rule.conclusion!, record, ctxLines) ?? ctxLines[0];
 
-      const { amount: earned, terms } = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: line });
+      const detailed = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: line });
+      // Montant non-fini (ex. conclusion lines.* évaluée sur un devis SANS ligne →
+      // champ absent → NaN) ⇒ 0. Le devis est alors juste « consommé » (commission nulle).
+      const earned = Number.isFinite(detailed.amount) ? detailed.amount : 0;
       amount += earned;
       // `terms` only carries weight for formula rules; omit it for fixed/range.
-      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(terms.length > 0 && { terms }) });
+      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(detailed.terms.length > 0 && { terms: detailed.terms }) });
       produced = true;
       break;
     }
@@ -133,7 +136,7 @@ export class RuleEngine {
       }
     }
 
-    if (amount < 0) amount = 0;   // plancher 0 (un devis ne donne jamais une commission négative)
+    if (!Number.isFinite(amount) || amount < 0) amount = 0;   // plancher 0 (jamais négatif ni NaN)
     return { amount, hits, produced };
   }
 

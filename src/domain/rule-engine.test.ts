@@ -206,4 +206,15 @@ describe('consumption (commission <= 0)', () => {
     const r = rule({ id: 20, ruleSetId: 1, conditions: [alwaysTrue], conclusion: modifier('add', 99) });
     expect(engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], [r])).toHaveLength(0);
   });
+
+  test('a lines.* formula matched on a record with NO lines does not crash (NaN → 0, consumed)', () => {
+    const r = rule({
+      id: 10, ruleSetId: 1, conditions: [alwaysTrue],   // matche au niveau record
+      conclusion: { params: { kind: ConclusionType.Formula, base: { kind: 'field', field: 'lines.total_ht' }, multipliers: [{ kind: 'fixed', amount: 0.1 }], additions: [] } },
+    });
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], [r]);   // aucune ligne
+    expect(out).toBeDefined();
+    expect(out.amount).toBe(0);                    // NaN planché à 0
+    expect(Number.isFinite(out.amount)).toBe(true);
+  });
 });
