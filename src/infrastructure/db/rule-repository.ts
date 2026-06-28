@@ -2,8 +2,9 @@ import { eq, and, asc, desc, sql, type SQL, type InferSelectModel } from "drizzl
 import type { Db } from "./client";
 import { runAtomic } from "./atomic";
 import { deleteById, pickDefined } from "./repo-helpers";
-import { rules, ruleConditions, ruleConclusions, ruleVersions, type RuleVersionSnapshot } from "./schema";
+import { rules, ruleConditions, ruleConclusions, ruleVersions } from "./schema";
 import type { Rule, Condition, Conclusion } from "../../domain/rule";
+import { snapshotOf } from "./rule-snapshot";
 
 export type RuleVersion = InferSelectModel<typeof ruleVersions>;
 
@@ -214,17 +215,6 @@ export class RuleRepository {
     };
   }
 
-  private snapshotOf(rule: Rule): RuleVersionSnapshot {
-    return {
-      name: rule.name,
-      priority: rule.priority,
-      conditionMode: rule.conditionMode,
-      ruleSetId: rule.ruleSetId,
-      conditions: rule.conditions.map((c) => ({ type: c.type, params: c.params })),
-      conclusion: rule.conclusion ? { params: rule.conclusion.params } : null,
-    };
-  }
-
   // Insère un snapshot immuable (version = max+1 pour cette règle) et le pointe
   // comme version courante de la règle.
   async snapshotVersion(rule: Rule): Promise<void> {
@@ -234,7 +224,7 @@ export class RuleRepository {
       .where(eq(ruleVersions.ruleId, rule.id));
     const [ver] = await this.db
       .insert(ruleVersions)
-      .values({ ruleId: rule.id, version: v + 1, snapshot: this.snapshotOf(rule) })
+      .values({ ruleId: rule.id, version: v + 1, snapshot: snapshotOf(rule) })
       .returning();
     await this.db.update(rules).set({ currentVersionId: ver.id }).where(eq(rules.id, rule.id));
   }
