@@ -1,4 +1,4 @@
-import { sqliteTable, integer, text, customType } from "drizzle-orm/sqlite-core";
+import { sqliteTable, integer, text, customType, index } from "drizzle-orm/sqlite-core";
 import { toCents, fromCents } from "../../lib/money";
 
 // Montant monétaire : STOCKÉ en centimes (entier, exactitude financière — aucune
@@ -182,7 +182,9 @@ export const commissionStatements = sqliteTable("commission_statements", {
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
-});
+}, (t) => ({
+  commercialStatusIdx: index("idx_statements_commercial_status").on(t.commercialId, t.status),
+}));
 
 // Infos de facturation, renseignées par le commercial/affilié LUI-MÊME dans son
 // espace (self-service), keyées sur son crmuser_id (le pivot des relevés). IBAN
@@ -250,7 +252,10 @@ export const feeItems = sqliteTable("fee_items", {
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
-});
+}, (t) => ({
+  statementIdx: index("idx_fee_items_statement").on(t.statementId),
+  quoteDateIdx: index("idx_fee_items_quote_date").on(t.quoteDate),
+}));
 
 // Append-only audit trail of mutating admin/user actions (captured by middleware).
 export const auditLog = sqliteTable("audit_log", {
@@ -267,7 +272,9 @@ export const auditLog = sqliteTable("audit_log", {
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
-});
+}, (t) => ({
+  createdIdx: index("idx_audit_created").on(t.createdAt),
+}));
 
 export const commissionStatementsRelations = relations(
   commissionStatements,
