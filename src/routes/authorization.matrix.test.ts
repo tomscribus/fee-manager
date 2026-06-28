@@ -35,6 +35,22 @@ test('admin-only : commercial rejeté (403)', async () => {
   expect((await req(app, 'GET',  '/api/rules', COMMERCIAL)).status).toBe(403);
   expect((await req(app, 'GET',  '/api/rule-sets', COMMERCIAL)).status).toBe(403);
   expect((await req(app, 'GET',  '/api/data-sources', COMMERCIAL)).status).toBe(403);
+  expect((await req(app, 'GET',  '/api/commerciaux', COMMERCIAL)).status).toBe(403);   // H1 : annuaire CRM gardé
+});
+
+// SoD paiement (H3) : seul le DAF marque payé (via /payments/mark-paid). L'admin ne
+// peut PAS poser 'paid' via /status (retiré de ADMIN_SETTABLE → rejet de validation).
+test('SoD : admin ne peut pas marquer payé via /status', async () => {
+  const { app, s1Id } = await setup();   // s1 = accepted ? non, validated — peu importe, 'paid' est rejeté en amont
+  expect((await req(app, 'PATCH', `/api/statements/${s1Id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
+});
+
+// Périmètre (H2) : l'aperçu live par crmuser_id arbitraire est réservé au scope global.
+test('commissions/live : manager scopé rejeté (403), global OK', async () => {
+  const { app } = await setup();
+  expect((await req(app, 'GET', '/api/commissions/live?crmuser_id=42', MGR_AFF)).status).toBe(403);
+  expect((await req(app, 'GET', '/api/commissions/live?crmuser_id=42', MGR_INT)).status).toBe(403);
+  expect((await req(app, 'GET', '/api/commissions/live?crmuser_id=42', ADMIN)).status).not.toBe(403);
 });
 
 test('admin-only : admin accepté (pas 403)', async () => {

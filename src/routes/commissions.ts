@@ -30,11 +30,15 @@ export function commissionsRouter(service: StatementService) {
     return c.json(scoped, 200);
   });
 
-  // Live (pending) d'une personne : devis pas encore sur un relevé.
+  // Live (pending) d'une personne par crmuser_id ARBITRAIRE : on ne peut pas vérifier
+  // le périmètre de la cible sans appel CRM → réservé au périmètre GLOBAL (DAF/super-
+  // admin). Un manager scopé verrait sinon les commissions hors de sa population.
   router.get(
     '/live',
     zValidator('query', z.object({ crmuser_id: z.coerce.number() })),
     async (c) => {
+      if (c.get('identity').scope !== 'all')
+        return c.json({ error: 'Aperçu live réservé au périmètre global' }, 403);
       const { crmuser_id } = c.req.valid('query');
       return c.json(await service.pendingCommissions(crmuser_id), 200);
     },

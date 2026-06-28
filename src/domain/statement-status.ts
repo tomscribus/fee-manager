@@ -6,8 +6,10 @@ export const STATEMENT_STATUSES = ['generated', 'validated', 'contested', 'accep
 export type StatementStatus = typeof STATEMENT_STATUSES[number];
 
 // Statuts que l'admin peut poser via la transition MANUELLE (override). 'contested'
-// en est exclu : il n'est posé que par le refus du commercial (route /refuse).
-export const ADMIN_SETTABLE_STATUSES = ['generated', 'validated', 'accepted', 'paid'] as const;
+// en est exclu (posé par le refus du commercial, route /refuse). 'paid' aussi : le
+// paiement est RÉSERVÉ au DAF (SoD) et passe par /payments/mark-paid (transition
+// atomique race-safe) — un admin non-DAF ne doit PAS pouvoir marquer payé via /status.
+export const ADMIN_SETTABLE_STATUSES = ['generated', 'validated', 'accepted'] as const;
 
 // Transitions sémantiques autorisées (SOURCE DE VÉRITÉ — appliquée à TOUTES les
 // routes, y compris l'admin /status et le paiement) :

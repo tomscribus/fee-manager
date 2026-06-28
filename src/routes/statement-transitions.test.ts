@@ -60,7 +60,9 @@ test('status : validated → paid INTERDIT (paid vient de accepted → 400)', as
   expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
 });
 
-test('status : accepted → paid autorisé si facture (→ 200)', async () => {
+test('status : accepted → paid INTERDIT via /status (réservé au DAF /mark-paid) → 400', async () => {
   const { app, id } = await seed('accepted', { invoicePath: 'x.pdf' });
-  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(200);
+  // 'paid' n'est plus dans ADMIN_SETTABLE_STATUSES → rejeté à la validation. Le
+  // paiement passe par /payments/mark-paid (DAF, transition atomique).
+  expect((await req(app, 'PATCH', `/api/statements/${id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
 });

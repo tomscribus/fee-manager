@@ -162,14 +162,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       const status = c.req.valid('json').status;
 
       // La machine d'états est la source de vérité : l'admin ne peut suivre que les
-      // transitions autorisées (plus d'override libre, ex. generated → paid direct).
+      // transitions autorisées. Le paiement (→ 'paid') n'est PAS posable ici : il est
+      // réservé au DAF via /payments/mark-paid (SoD + facture conforme exigée là-bas).
       if (!canTransition(loaded.status, status))
         return c.json({ error: `Transition ${loaded.status} → ${status} interdite` }, 400);
-
-      // Le paiement exige en plus une facture conforme déposée (invoicePath posé par
-      // la route facture après contrôle OCR).
-      if (status === 'paid' && !loaded.invoicePath)
-        return c.json({ error: 'Une facture conforme doit être déposée avant le paiement' }, 400);
 
       const updated = await service.updateStatus(loaded.id, status);
       if (!updated) return c.json({ error: 'Not found' }, 404);

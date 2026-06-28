@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
+import type { HonoEnv } from '../middleware/auth';
+import { requireAdmin } from '../middleware/guards';
 import type { CrmClient } from '../infrastructure/crm-client';
 export function commerciauxRouter(crm: CrmClient) {
-  const router = new Hono();
+  const router = new Hono<HonoEnv>();
+  router.use(requireAdmin);   // annuaire CRM = admin uniquement (pas les commerciaux)
 
   router.get('/', async (c) => {
     if (!crm.baseUrl) return c.json({ error: 'CRM_BASE_URL non configuré' }, 503);
