@@ -101,7 +101,18 @@ export class StatementService {
     const liveItems = await this.computeLiveItems(crmuserId);
     // Pas de commission → pas de relevé (évite les relevés vides en masse).
     if (liveItems.length === 0) return null;
-    return this.statementRepo.create(crmuserId, name, liveItems, idAffiliate);
+    try {
+      return await this.statementRepo.create(crmuserId, name, liveItems, idAffiliate);
+    } catch (err) {
+      // Course : une génération concurrente (re-clic, cron qui chevauche) a créé le
+      // relevé ouvert entre notre check (l.98) et notre insert. L'index unique partiel
+      // l'a bloqué → on renvoie le gagnant (idempotent, AUCUN doublon ni double-compte).
+      if (err instanceof Error && /UNIQUE constraint failed/i.test(err.message)) {
+        const winner = await this.statementRepo.findOpenStatementForCommercial(crmuserId);
+        if (winner) return winner;
+      }
+      throw err;
+    }
   }
 
   // Génère un LOT de relevés côté serveur, avec concurrence interne (le crm-client

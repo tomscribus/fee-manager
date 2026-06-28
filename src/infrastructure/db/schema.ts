@@ -1,4 +1,4 @@
-import { sqliteTable, integer, text, customType, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, integer, text, customType, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { toCents, fromCents } from "../../lib/money";
 
 // Montant monétaire : STOCKÉ en centimes (entier, exactitude financière — aucune
@@ -184,6 +184,12 @@ export const commissionStatements = sqliteTable("commission_statements", {
     .default(sql`(datetime('now'))`),
 }, (t) => ({
   commercialStatusIdx: index("idx_statements_commercial_status").on(t.commercialId, t.status),
+  // Anti-double-génération : AU PLUS UN relevé « ouvert » (generated/contested) par
+  // commercial. Garde-fou DB contre la course check-then-create de generateForPerson
+  // (deux générations concurrentes → un seul relevé, l'autre rejeté en UNIQUE).
+  oneOpenPerCommercial: uniqueIndex("idx_one_open_statement_per_commercial")
+    .on(t.commercialId)
+    .where(sql`${t.status} in ('generated','contested')`),
 }));
 
 // Infos de facturation, renseignées par le commercial/affilié LUI-MÊME dans son

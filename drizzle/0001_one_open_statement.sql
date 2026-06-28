@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `idx_one_open_statement_per_commercial` ON `commission_statements` (`commercial_id`) WHERE "commission_statements"."status" in ('generated','contested');
