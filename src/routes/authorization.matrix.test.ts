@@ -45,6 +45,18 @@ test('SoD : admin ne peut pas marquer payé via /status', async () => {
   expect((await req(app, 'PATCH', `/api/statements/${s1Id}/status`, ADMIN, { status: 'paid' })).status).toBe(400);
 });
 
+// SoD paiement : marquer payé ET générer le SEPA sont RÉSERVÉS au DAF (canPay). Ni les
+// managers (affilié/interne) ni un admin NON-DAF ne doivent pouvoir déclencher un paiement.
+test('paiement DAF-only : managers et admin non-DAF rejetés (403)', async () => {
+  const { app } = await setup();
+  for (const who of [MGR_AFF, MGR_INT, ADMIN]) {
+    expect((await req(app, 'POST', '/api/payments/mark-paid', who, { statementIds: [1] })).status).toBe(403);
+    expect((await req(app, 'POST', '/api/payments/sepa',      who, { statementIds: [1] })).status).toBe(403);
+  }
+  // le DAF, lui, passe la garde (pas 403).
+  expect((await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [1] })).status).not.toBe(403);
+});
+
 // Périmètre (H2) : l'aperçu live par crmuser_id arbitraire est réservé au scope global.
 test('commissions/live : manager scopé rejeté (403), global OK', async () => {
   const { app } = await setup();
