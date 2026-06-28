@@ -242,6 +242,10 @@ export const feeItems = sqliteTable("fee_items", {
   // de l'ajustement admin (null si non ajusté). Stockés en centimes, exposés en euros.
   amount: moneyCents("amount").notNull(),
   computedAmount: moneyCents("computed_amount"),
+  // false = ligne « consommée » : un devis traité par une règle dont la commission
+  // nette est ≤ 0 (plancher 0). Stockée pour la DÉDUPLICATION (le devis ne réapparaît
+  // plus aux cycles suivants) mais EXCLUE de l'affichage du relevé et du total.
+  payable: integer("payable", { mode: "boolean" }).notNull().default(true),
   adjustmentComment: text("adjustment_comment"),
   rulesDetail: text("rules_detail", { mode: "json" }).$type<
     RulesDetailEntry[]

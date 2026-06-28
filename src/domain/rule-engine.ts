@@ -25,8 +25,9 @@ type ModifierParams = { kind: ConclusionType.Modifier; operation: 'multiply' | '
 
 /**
  * Generic rule engine: given records, the active rule sets and rules, returns one
- * RuleOutcome per record that produces a positive amount. Pure (no I/O) and
- * domain-agnostic — it knows nothing about commissions, estimates or CRM fields.
+ * RuleOutcome per record matched by at least one producing rule (amount ≥ 0 ; un
+ * montant 0 = devis « consommé » sans commission, à des fins de déduplication). Pure
+ * (no I/O) and domain-agnostic — it knows nothing about commissions/estimates/CRM.
  */
 export class RuleEngine {
   private readonly evaluator = new RuleEvaluator();
@@ -56,6 +57,7 @@ export class RuleEngine {
 
     const hits: RuleHit[] = [];
     let   total           = 0;
+    let   produced        = false;   // au moins une règle PRODUCTRICE a matché
 
     for (const ruleSet of ruleSets) {
       if (ruleSet.conditions.length > 0 &&
@@ -64,10 +66,15 @@ export class RuleEngine {
       const set = this.computeRuleSet(rulesBySetId.get(ruleSet.id) ?? [], record, ctxLines);
       total += set.amount;
       hits.push(...set.hits);
+      if (set.produced) produced = true;
     }
 
-    if (total <= 0) return null;
-    return { data: record, amount: total, rules: hits };
+    // Aucune règle ne couvre ce devis → pas d'outcome (les devis non couverts restent
+    // ignorés — comportement inchangé). Sinon on PRODUIT l'outcome même si le montant
+    // est ≤ 0 (plancher 0) : le devis est « consommé » (dédupliqué, ne réapparaît plus)
+    // mais ne donnera pas de ligne payable.
+    if (!produced) return null;
+    return { data: record, amount: Math.max(0, total), rules: hits };
   }
 
   // One rule set against one record: phase 1 picks the highest-priority matching
@@ -76,7 +83,7 @@ export class RuleEngine {
     setRules: Rule[],
     record: RuleRecord,
     ctxLines: RuleRecord[],
-  ): { amount: number; hits: RuleHit[] } {
+  ): { amount: number; hits: RuleHit[]; produced: boolean } {
     const producing = setRules.filter(r => r.conclusion && r.conclusion.params.kind !== ConclusionType.Modifier);
     // Modifieurs triés par priorité décroissante : l'ordre d'application change le
     // résultat ((x+a)*m ≠ x*m+a), il doit donc être déterministe.
@@ -86,22 +93,28 @@ export class RuleEngine {
 
     const hits: RuleHit[] = [];
     let   amount          = 0;
+    let   produced        = false;
 
-    // Phase 1 — producing rules: highest-priority matching rule wins, rest skipped.
+    // Phase 1 — producing rules: highest-priority MATCHING rule wins and CONSUMES the
+    // slot (break), quel que soit le montant calculé — y compris ≤ 0. C'est ce qui
+    // empêche une règle de priorité inférieure de se glisser derrière une règle
+    // prioritaire qui calcule 0/négatif. Le devis reste « consommé » même à 0.
     const sortedProducing = [...producing].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     for (const rule of sortedProducing) {
       if (!this.matchesAcrossLines(rule.conditions, record, ctxLines, rule.conditionMode)) continue;
-      const matchingLine = this.findPrimaryLine(rule.conclusion!, record, ctxLines);
-      if (!matchingLine) continue;
+      // Ligne de calcul : la 1re qui produit > 0, sinon la 1re ligne (cas ≤ 0 consommé).
+      const line = this.findPrimaryLine(rule.conclusion!, record, ctxLines) ?? ctxLines[0];
 
-      const { amount: earned, terms } = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: matchingLine });
+      const { amount: earned, terms } = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: line });
       amount += earned;
       // `terms` only carries weight for formula rules; omit it for fixed/range.
       hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(terms.length > 0 && { terms }) });
+      produced = true;
       break;
     }
 
-    // Phase 2 — modifier rules: only if the set produced an amount.
+    // Phase 2 — modifier rules: only if the set produced a POSITIVE base (un modifieur
+    // n'invente pas une commission sur une base nulle/négative).
     if (amount > 0) {
       for (const rule of modifiers) {
         if (!this.matchesAcrossLines(rule.conditions, record, ctxLines, rule.conditionMode)) continue;
@@ -120,7 +133,8 @@ export class RuleEngine {
       }
     }
 
-    return { amount, hits };
+    if (amount < 0) amount = 0;   // plancher 0 (un devis ne donne jamais une commission négative)
+    return { amount, hits, produced };
   }
 
   private matchesAcrossLines(

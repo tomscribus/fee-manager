@@ -1,0 +1,1 @@
+ALTER TABLE `fee_items` ADD `payable` integer DEFAULT true NOT NULL;

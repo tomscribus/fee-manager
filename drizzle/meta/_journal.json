@@ -15,6 +15,13 @@
       "when": 1782670139799,
       "tag": "0001_one_open_statement",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1782673877879,
+      "tag": "0002_fee_item_payable",
+      "breakpoints": true
     }
   ]
 }

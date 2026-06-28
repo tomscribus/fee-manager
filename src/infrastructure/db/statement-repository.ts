@@ -14,6 +14,7 @@ export type FeeItemInput = {
   dealName?: string;
   amount: number;
   computedAmount?: number;   // montant moteur d'origine (défaut = amount)
+  payable?: boolean;         // false = ligne consommée (≤0) : dédupliquée mais cachée. Défaut true.
   rulesDetail?: RulesDetailEntry[];
   quoteRef?: string;
   quoteDate?: string;
@@ -39,9 +40,11 @@ export type LedgerRow = FeeItem & {
 };
 
 // leftJoin yields one row per (statement, item); the item is null when a
-// statement has none. Keep the non-null items.
+// statement has none. Keep the non-null items — and seulement les PAYABLES : les
+// lignes « consommées » (payable=false, devis traité à commission ≤ 0) sont des
+// marqueurs de déduplication, jamais affichées dans le relevé.
 function collectItems(rows: { item: FeeItem | null }[]): FeeItem[] {
-  return rows.flatMap(r => (r.item ? [r.item] : []));
+  return rows.flatMap(r => (r.item && r.item.payable ? [r.item] : []));
 }
 
 export class StatementRepository {
@@ -57,7 +60,7 @@ export class StatementRepository {
     const map = new Map<number, StatementWithItems>();
     for (const { statement, item } of rows) {
       if (!map.has(statement.id)) map.set(statement.id, { ...statement, items: [] });
-      if (item) map.get(statement.id)!.items.push(item);
+      if (item && item.payable) map.get(statement.id)!.items.push(item);   // lignes consommées exclues
     }
     return [...map.values()];
   }
@@ -79,11 +82,14 @@ export class StatementRepository {
           itemCount:      sql<number>`count(${feeItems.id})`.as('item_count'),
         })
         .from(commissionStatements)
-        .leftJoin(feeItems, eq(feeItems.statementId, commissionStatements.id))
+        // jointure sur les lignes PAYABLES uniquement → le compte ignore les consommées
+        // (le relevé reste listé même s'il n'a que des lignes consommées).
+        .leftJoin(feeItems, and(eq(feeItems.statementId, commissionStatements.id), eq(feeItems.payable, true)))
         .groupBy(commissionStatements.id),
       this.db
         .select({ statementId: feeItems.statementId, categories: feeItems.categories })
-        .from(feeItems),
+        .from(feeItems)
+        .where(eq(feeItems.payable, true)),
     ]);
 
     const catMap = new Map<number, Set<string>>();
@@ -193,7 +199,7 @@ export class StatementRepository {
   // Persisted commission lines across statements (the ledger), with each line's
   // statement status + owner. Filterable by user and quote-date range.
   async ledgerItems(filters: { commercialId?: number; from?: string; to?: string }): Promise<LedgerRow[]> {
-    const conds: SQL[] = [];
+    const conds: SQL[] = [eq(feeItems.payable, true)];   // jamais les lignes consommées
     if (filters.commercialId != null) conds.push(eq(commissionStatements.commercialId, filters.commercialId));
     if (filters.from) conds.push(gte(feeItems.quoteDate, filters.from));
     if (filters.to)   conds.push(lte(feeItems.quoteDate, filters.to));
@@ -238,8 +244,9 @@ export class StatementRepository {
       await this.recalcTotal(statement.id);
     }
     // total exact = somme des CENTIMES des lignes (pas la somme flottante des euros).
+    // Les lignes consommées valent 0 → sans effet sur le total ; on les masque du retour.
     const total = fromCents(createdItems.reduce((s, i) => s + toCents(i.amount), 0));
-    return { ...statement, total, items: createdItems };
+    return { ...statement, total, items: createdItems.filter(i => i.payable) };
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {
@@ -295,8 +302,8 @@ export class StatementRepository {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
-  // D1 caps SQL variables at 100 per statement; toRow produces 15 columns → max 6 rows per INSERT.
-  private static readonly CHUNK_SIZE = Math.floor(100 / 15);
+  // D1 caps SQL variables at 100 per statement; toRow produces 16 columns → max 6 rows per INSERT.
+  private static readonly CHUNK_SIZE = Math.floor(100 / 16);
 
   private async insertFeeItemsChunked(db: Db, statementId: number, items: FeeItemInput[]): Promise<FeeItem[]> {
     const rows   = items.map(i => this.toRow(statementId, i));
@@ -317,6 +324,7 @@ export class StatementRepository {
       dealName:          i.dealName ?? null,
       amount:            i.amount,
       computedAmount:    i.computedAmount ?? i.amount,
+      payable:           i.payable ?? true,
       adjustmentComment: null,
       rulesDetail:       i.rulesDetail ?? null,
       quoteRef:          i.quoteRef ?? null,

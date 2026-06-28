@@ -178,3 +178,32 @@ describe('formula range term', () => {
     expect(out.amount).toBe(600);
   });
 });
+
+// ── consommation : commission nette ≤ 0 (#3) ──────────────────────────────────
+
+describe('consumption (commission <= 0)', () => {
+  test('a matching rule computing 0 CONSUMES the slot — lower-priority rule does NOT fire', () => {
+    const rules = [
+      rule({ id: 10, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(0)   }), // prioritaire, calcule 0
+      rule({ id: 11, ruleSetId: 1, priority: 1, conditions: [alwaysTrue], conclusion: fixed(100) }), // inférieure
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules);
+    expect(out.amount).toBe(0);                          // consommé à 0 (PAS 100)
+    expect(out.rules.map(r => r.ruleId)).toEqual([10]);  // 10 a consommé, 11 n'a pas tiré
+  });
+
+  test('a net-negative commission floors at 0 and the record is STILL produced (consumed, not dropped)', () => {
+    const rules = [
+      rule({ id: 10, ruleSetId: 1, priority: 5, conditions: [alwaysTrue], conclusion: fixed(100) }),
+      rule({ id: 21, ruleSetId: 1, priority: 4, conditions: [alwaysTrue], conclusion: modifier('subtract', 300) }),
+    ];
+    const [out] = engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], rules);
+    expect(out).toBeDefined();    // produit (consommé) → dédupliqué, ne réapparaîtra pas
+    expect(out.amount).toBe(0);   // 100 - 300 = -200 → planché à 0
+  });
+
+  test('a record matched by NO producing rule is still excluded (unchanged)', () => {
+    const r = rule({ id: 20, ruleSetId: 1, conditions: [alwaysTrue], conclusion: modifier('add', 99) });
+    expect(engine.calculate([{ id: 1, lines: [] }], [ruleSet(1)], [r])).toHaveLength(0);
+  });
+});

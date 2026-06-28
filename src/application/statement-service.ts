@@ -45,9 +45,12 @@ export class StatementService {
     if (!feed) return [];
     const items = await this.engine.run(feed.url, feed.dataSourceId);
     return items
+      // On garde les devis déjà couverts par une règle même à commission 0 (le moteur
+      // les « consomme ») : ils deviendront des lignes payable=false (cachées) pour ne
+      // PAS réapparaître au cycle suivant. On exclut juste les devis déjà comptés.
       .filter(item => {
         const estimateId = item.data['id'] as number | undefined;
-        return item.amount > 0 && (estimateId == null || !accountedIds.has(estimateId));
+        return estimateId == null || !accountedIds.has(estimateId);
       })
       .map(item => {
         const estimateId   = item.data['id'] as number | undefined;
@@ -59,6 +62,7 @@ export class StatementService {
           dealName:      estimateName,
           amount:         item.amount,
           computedAmount: item.amount,
+          payable:        item.amount > 0,   // 0 = consommé (caché) ; >0 = ligne payable
           rulesDetail:    item.rules,
           quoteRef:      (item.data['quote_ref'] as string | undefined) ?? undefined,
           quoteDate:     cleanDate(item.data['quote_date']),
@@ -99,8 +103,10 @@ export class StatementService {
     if (existing) return existing;
 
     const liveItems = await this.computeLiveItems(crmuserId);
-    // Pas de commission → pas de relevé (évite les relevés vides en masse).
-    if (liveItems.length === 0) return null;
+    // Pas de commission PAYABLE → pas de relevé (évite les relevés vides). Un devis
+    // « consommé » seul (commission ≤ 0, sans aucune ligne payable à côté) n'est donc
+    // pas persisté : il attendra un cycle où la personne a au moins une vraie commission.
+    if (!liveItems.some(i => i.payable !== false)) return null;
     try {
       return await this.statementRepo.create(crmuserId, name, liveItems, idAffiliate);
     } catch (err) {
@@ -160,8 +166,10 @@ export class StatementService {
 
   // Pending commissions for a person = live items NOT yet on any statement
   // (excludes every status, generated included). The "en attente" of the ledger.
-  pendingCommissions(crmuserId: number): Promise<FeeItemInput[]> {
-    return this.computeLiveItems(crmuserId, ['generated', 'validated', 'accepted', 'paid']);
+  // Les devis « consommés » (commission ≤ 0) ne sont pas des commissions en attente.
+  async pendingCommissions(crmuserId: number): Promise<FeeItemInput[]> {
+    const items = await this.computeLiveItems(crmuserId, ['generated', 'validated', 'accepted', 'paid']);
+    return items.filter(i => i.payable !== false);
   }
 
   // Persisted commission lines across statements (with their state), filterable.
