@@ -33,3 +33,17 @@ test('le grand-livre (ledger) exclut aussi les lignes consommées', async () => 
   const ledger = await repo.ledgerItems({ commercialId: 9 });
   expect(ledger.map(r => r.dealProjectId)).toEqual([111]);
 });
+
+// Insertion chunkée (plafond de variables D1) : un relevé à beaucoup de lignes traverse
+// plusieurs chunks → toutes les lignes doivent être persistées (aucune perdue au découpage).
+// NB : bun-sqlite n'a pas la limite de variables de D1 ; ce test couvre la LOGIQUE de
+// découpage, pas le plafond lui-même (à valider par une vraie génération sur D1).
+test('insertion chunkée : un relevé à 23 lignes persiste les 23 lignes', async () => {
+  const { db } = makeApp();
+  const repo = new StatementRepository(db);
+  const items = Array.from({ length: 23 }, (_, n) =>
+    ({ type: 'rule_commission' as const, label: `l${n}`, amount: n + 1, dealProjectId: n + 1 }));
+  const s = await repo.create(5, 'X', items);
+  expect(s.items).toHaveLength(23);
+  expect(s.total).toBe(276);   // somme 1..23
+});

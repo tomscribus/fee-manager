@@ -302,15 +302,21 @@ export class StatementRepository {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
-  // D1 plafonne les variables SQL par requête (plafond effectif ~90, < 100 nominal).
-  // toRow produit 16 colonnes → on insère au plus 5 lignes par INSERT (5×16 = 80, marge).
-  private static readonly CHUNK_SIZE = 5;
+  // Plafond de variables SQL par requête D1 (effectif observé ~90, < 100 nominal). Marge
+  // volontaire. La taille de chunk se DÉRIVE du nombre réel de colonnes liées par toRow
+  // (cf. insertFeeItemsChunked) → ajouter/retirer une colonne ré-ajuste le chunk TOUT
+  // SEUL ; plus de compteur en dur à resynchroniser (c'était la cause du 500 en #3).
+  private static readonly D1_MAX_VARS = 90;
 
   private async insertFeeItemsChunked(db: Db, statementId: number, items: FeeItemInput[]): Promise<FeeItem[]> {
-    const rows   = items.map(i => this.toRow(statementId, i));
+    if (items.length === 0) return [];
+    const rows = items.map(i => this.toRow(statementId, i));
+    // variables par ligne = nombre de colonnes que toRow produit réellement (auto).
+    const colsPerRow = Object.keys(rows[0]).length;
+    const chunkSize  = Math.max(1, Math.floor(StatementRepository.D1_MAX_VARS / colsPerRow));
     const result: FeeItem[] = [];
-    for (let i = 0; i < rows.length; i += StatementRepository.CHUNK_SIZE) {
-      const inserted = await db.insert(feeItems).values(rows.slice(i, i + StatementRepository.CHUNK_SIZE)).returning();
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const inserted = await db.insert(feeItems).values(rows.slice(i, i + chunkSize)).returning();
       result.push(...inserted);
     }
     return result;
