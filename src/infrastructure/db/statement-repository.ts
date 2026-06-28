@@ -1,4 +1,5 @@
 import { eq, inArray, and, gte, lte, desc, sql, type SQL } from 'drizzle-orm';
+import { toCents, fromCents } from '../../lib/money';
 import type { Db } from './client';
 import { deleteById } from './repo-helpers';
 import { commissionStatements, feeItems, type RulesDetailEntry } from './schema';
@@ -225,19 +226,20 @@ export class StatementRepository {
     items: FeeItemInput[],
     idAffiliate = 0,
   ): Promise<StatementWithItems> {
-    const total = items.reduce((s, i) => s + i.amount, 0);
-
     const [statement] = await this.db
       .insert(commissionStatements)
-      .values({ commercialId, commercialName, idAffiliate, total, status: 'generated' })
+      .values({ commercialId, commercialName, idAffiliate, total: 0, status: 'generated' })
       .returning();
 
     let createdItems: FeeItem[] = [];
     if (items.length > 0) {
       createdItems = await this.insertFeeItemsChunked(this.db, statement.id, items);
+      // total = somme des lignes DÉJÀ arrondies au centime (≠ round(somme des euros)).
+      await this.recalcTotal(statement.id);
     }
-
-    return { ...statement, items: createdItems };
+    // total exact = somme des CENTIMES des lignes (pas la somme flottante des euros).
+    const total = fromCents(createdItems.reduce((s, i) => s + toCents(i.amount), 0));
+    return { ...statement, total, items: createdItems };
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {

@@ -9,6 +9,9 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 const amt = (n: number) => n.toFixed(2);
+// Somme en CENTIMES (entiers) pour une somme de contrôle exacte (pas de dérive
+// flottante), puis formatée en euros.
+const sumEuros = (xs: number[]) => (xs.reduce((s, n) => s + Math.round(n * 100), 0) / 100).toFixed(2);
 // IBAN/BIC : on retire les espaces et on majuscule (la banque refuse sinon).
 const cleanIban = (s: string) => s.replace(/\s+/g, '').toUpperCase();
 
@@ -22,7 +25,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
   const msgId    = `FEEMGR-${stamp}-${uid}`;
   const created  = now.toISOString().slice(0, 19);
   const execDate = now.toISOString().slice(0, 10);
-  const total    = payments.reduce((s, p) => s + p.amount, 0);
+  const total    = sumEuros(payments.map(p => p.amount));   // déjà formaté « xxx.xx »
   const nbTx     = payments.length;
 
   const txs = payments.map((p, i) => `
@@ -42,7 +45,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
       <MsgId>${msgId}</MsgId>
       <CreDtTm>${created}</CreDtTm>
       <NbOfTxs>${nbTx}</NbOfTxs>
-      <CtrlSum>${amt(total)}</CtrlSum>
+      <CtrlSum>${total}</CtrlSum>
       <InitgPty><Nm>${esc(debtor.name)}</Nm></InitgPty>
     </GrpHdr>
     <PmtInf>
@@ -50,7 +53,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
       <PmtMtd>TRF</PmtMtd>
       <BtchBookg>true</BtchBookg>
       <NbOfTxs>${nbTx}</NbOfTxs>
-      <CtrlSum>${amt(total)}</CtrlSum>
+      <CtrlSum>${total}</CtrlSum>
       <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>
       <ReqdExctnDt>${execDate}</ReqdExctnDt>
       <Dbtr><Nm>${esc(debtor.name)}</Nm></Dbtr>

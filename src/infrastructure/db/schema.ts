@@ -1,4 +1,14 @@
-import { sqliteTable, integer, text, real } from "drizzle-orm/sqlite-core";
+import { sqliteTable, integer, text, customType } from "drizzle-orm/sqlite-core";
+import { toCents, fromCents } from "../../lib/money";
+
+// Montant monétaire : STOCKÉ en centimes (entier, exactitude financière — aucune
+// dérive sur somme/comparaison), EXPOSÉ en euros à l'app (Drizzle convertit
+// automatiquement read/write). Convention d'arrondi unique = lib/money (½ haut).
+const moneyCents = customType<{ data: number; driverData: number }>({
+  dataType() { return "integer"; },
+  toDriver(euros: number): number { return toCents(euros); },
+  fromDriver(cents: number): number { return fromCents(cents); },
+});
 import { sql, relations } from "drizzle-orm";
 import {
   ConditionType,
@@ -168,7 +178,7 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // billing_info). Une fois la facture déposée, le paiement DOIT suivre ce snapshot
   // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
   vatEligible: integer("vat_eligible", { mode: "boolean" }),
-  total: real("total").notNull().default(0),
+  total: moneyCents("total").notNull().default(0), // stocké en centimes, exposé en euros
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -221,9 +231,9 @@ export const feeItems = sqliteTable("fee_items", {
   dealName: text("deal_name"),
   // amount = montant effectif (peut être ajusté par l'admin) ; computedAmount =
   // montant d'origine calculé par le moteur ; adjustmentComment = justification
-  // de l'ajustement admin (null si non ajusté).
-  amount: real("amount").notNull(),
-  computedAmount: real("computed_amount"),
+  // de l'ajustement admin (null si non ajusté). Stockés en centimes, exposés en euros.
+  amount: moneyCents("amount").notNull(),
+  computedAmount: moneyCents("computed_amount"),
   adjustmentComment: text("adjustment_comment"),
   rulesDetail: text("rules_detail", { mode: "json" }).$type<
     RulesDetailEntry[]
