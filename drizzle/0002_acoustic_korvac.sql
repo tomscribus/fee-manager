@@ -1,1 +1,0 @@
-ALTER TABLE `fee_items` ADD `quote_date` text;

@@ -1,1 +1,0 @@
-ALTER TABLE `rule_sets` ADD `data_source_id` integer REFERENCES data_sources(id);
