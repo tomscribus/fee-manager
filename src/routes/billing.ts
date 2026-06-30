@@ -1,17 +1,7 @@
 import { Hono } from 'hono';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
 import type { HonoEnv } from '../middleware/auth';
-
-// Validation IBAN basique (pays + clé + 10..30 alphanum, espaces tolérés).
-function normalizeIban(raw: string): string | null {
-  const iban = raw.replace(/\s+/g, '').toUpperCase();
-  return /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban) ? iban : null;
-}
-// BIC/SWIFT : 8 ou 11 caractères alphanumériques (majuscules).
-function normalizeBic(raw: string): string | null {
-  const bic = raw.replace(/\s+/g, '').toUpperCase();
-  return /^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(bic) ? bic : null;
-}
+import { normalizeIban, normalizeBic } from '../lib/iban';   // format + longueur pays + clé mod-97
 
 // Facturation : chaque commercial/affilié renseigne SES propres infos (IBAN, BIC,
 // raison sociale, statut TVA). Tout est scopé sur le crmuser_id résolu du token.
