@@ -3,7 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { OcrResult, Expected } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
-import { fetchEstimateItems, estimateItemsByProject } from '../application/estimate-items-service';
+import { estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
 import { inScope, type HonoEnv } from '../middleware/auth';
 import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
@@ -38,12 +38,6 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   router.get('/me', (c) => {
     const { id, name, role } = c.get('identity');
     return c.json({ id, name, role }, 200);
-  });
-
-  // ── Estimates proxy (CRM) ─────────────────────────────────────────────────
-
-  router.get('/estimates/:estimateId/items', async (c) => {
-    return c.json(await fetchEstimateItems(crm, Number(c.req.param('estimateId'))), 200);
   });
 
   // ── Current statement (non-admin only) ────────────────────────────────────
