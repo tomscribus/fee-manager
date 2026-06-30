@@ -23,6 +23,17 @@ test('une ligne consommée est persistée + comptée pour la dédup, mais caché
   expect([...accounted].sort((a, b) => a - b)).toEqual([111, 222]);
 });
 
+test('le total ignore les lignes consommées même à montant non nul (recalcTotal + create)', async () => {
+  const { db } = makeApp();
+  const repo = new StatementRepository(db);
+  const s = await repo.create(9, 'X', [
+    { type: 'rule_commission', label: 'payée',     amount: 100, dealProjectId: 111 },
+    { type: 'rule_commission', label: 'consommée', amount: 50, payable: false, dealProjectId: 222 },
+  ]);
+  expect(s.total).toBe(100);                                  // create : 100, pas 150
+  expect((await repo.findById(s.id))!.total).toBe(100);       // recalcTotal aussi : 100
+});
+
 test('le grand-livre (ledger) exclut aussi les lignes consommées', async () => {
   const { db } = makeApp();
   const repo = new StatementRepository(db);

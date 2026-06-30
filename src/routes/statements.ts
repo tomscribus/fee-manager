@@ -204,7 +204,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
 
   router.post(
     '/:id/fee-items',
-    zValidator('json', z.object({ label: z.string().min(1), amount: z.number() })),
+    zValidator('json', z.object({ label: z.string().min(1), amount: z.number().finite() })),
     requireAdmin,
     loadStatement,
     async (c) => {
@@ -220,7 +220,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // Admin overrides a fee line amount with a justification — generated only.
   router.patch(
     '/:id/fee-items/:itemId',
-    zValidator('json', z.object({ amount: z.number(), comment: z.string().min(1) })),
+    zValidator('json', z.object({ amount: z.number().finite(), comment: z.string().min(1) })),
     requireAdmin,
     loadStatement,
     async (c) => {

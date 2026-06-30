@@ -42,7 +42,11 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
         bic:            b?.bic ?? null,
         billingName:    b?.billingName ?? null,
       };
-    });
+    })
+    // Garde-fou frontière : un relevé à montant ≤ 0 (ex. ligne manuelle négative qui
+    // ramène le total à 0/négatif) ne doit JAMAIS entrer dans le SEPA — un InstdAmt /
+    // CtrlSum négatif fait rejeter TOUT le lot par la banque. Il reste `accepted` (non payé).
+    .filter(r => r.amount > 0);
   }
 
   // Liste « à payer » (IBAN masqué). Les payés sans IBAN sont signalés.

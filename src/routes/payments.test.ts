@@ -24,6 +24,18 @@ test('mark-paid : accepté + facture → payé', async () => {
   expect(b.skipped).toEqual([]);
 });
 
+test('SEPA : un relevé à total <= 0 est exclu de la liste à payer (jamais de montant négatif dans le lot)', async () => {
+  const { app, db } = makeApp();
+  const ok   = await seedAccepted(db, { total: 100 });
+  const neg  = await seedAccepted(db, { total: -50 });
+  const zero = await seedAccepted(db, { total: 0 });
+  const b = await body<{ data: { id: number }[] }>(await req(app, 'GET', '/api/payments/pending', DAF));
+  const ids = b.data.map(r => r.id);
+  expect(ids).toContain(ok);
+  expect(ids).not.toContain(neg);
+  expect(ids).not.toContain(zero);
+});
+
 test('mark-paid : double appel → UN SEUL paiement (transition atomique)', async () => {
   const { app, db } = makeApp();
   const id = await seedAccepted(db);

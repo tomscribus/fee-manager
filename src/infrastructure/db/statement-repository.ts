@@ -243,10 +243,11 @@ export class StatementRepository {
       // total = somme des lignes DÉJÀ arrondies au centime (≠ round(somme des euros)).
       await this.recalcTotal(statement.id);
     }
-    // total exact = somme des CENTIMES des lignes (pas la somme flottante des euros).
-    // Les lignes consommées valent 0 → sans effet sur le total ; on les masque du retour.
-    const total = fromCents(createdItems.reduce((s, i) => s + toCents(i.amount), 0));
-    return { ...statement, total, items: createdItems.filter(i => i.payable) };
+    // total exact = somme des CENTIMES des lignes PAYABLES (cohérent avec recalcTotal et
+    // l'affichage ; une ligne consommée hors-payable ne doit jamais compter dans le total).
+    const payableItems = createdItems.filter(i => i.payable);
+    const total = fromCents(payableItems.reduce((s, i) => s + toCents(i.amount), 0));
+    return { ...statement, total, items: payableItems };
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {
@@ -344,9 +345,12 @@ export class StatementRepository {
   }
 
   private async recalcTotal(statementId: number): Promise<void> {
+    // Ne somme que les lignes PAYABLES : une ligne « consommée » (payable=0, cachée de
+    // l'affichage) ne doit pas compter dans le total ni donc dans le montant SEPA — sinon
+    // le total diverge des lignes visibles dès qu'une ligne consommée est éditée non-nulle.
     await this.db
       .update(commissionStatements)
-      .set({ total: sql<number>`(select coalesce(sum(${feeItems.amount}), 0) from ${feeItems} where ${feeItems.statementId} = ${statementId})` })
+      .set({ total: sql<number>`(select coalesce(sum(${feeItems.amount}), 0) from ${feeItems} where ${feeItems.statementId} = ${statementId} and ${feeItems.payable} = 1)` })
       .where(eq(commissionStatements.id, statementId));
   }
 
