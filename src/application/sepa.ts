@@ -8,6 +8,21 @@ export type SepaPayment = { name: string; iban: string; bic?: string | null; amo
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+// Réduit une chaîne au jeu de caractères SEPA (sous-ensemble latin) + longueur max.
+// Translittère les accents (é→e, ç→c, œ→oe…) puis remplace tout caractère hors charset
+// par un espace. Sinon un nom/raison sociale français (accents) ou trop long ferait
+// REJETER le fichier par la banque. Charset SEPA : a-z A-Z 0-9 / - ? : ( ) . , ' + espace.
+function sepaText(s: string, maxLen: number): string {
+  return s
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')   // accents : é→e, à→a, ç→c…
+    .replace(/œ/g, 'oe').replace(/Œ/g, 'OE')
+    .replace(/æ/g, 'ae').replace(/Æ/g, 'AE')
+    .replace(/ß/g, 'ss').replace(/ø/g, 'o').replace(/Ø/g, 'O')
+    .replace(/[‘’]/g, "'")                     // apostrophe typographique → '
+    .replace(/[^A-Za-z0-9/\-?:().,'+ ]/g, ' ')           // hors charset SEPA → espace
+    .replace(/\s+/g, ' ').trim()
+    .slice(0, maxLen).trimEnd();
+}
 const amt = (n: number) => n.toFixed(2);
 // Somme en CENTIMES (entiers) pour une somme de contrôle exacte (pas de dérive
 // flottante), puis formatée en euros.
@@ -33,9 +48,9 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
         <PmtId><EndToEndId>${msgId}-${i + 1}</EndToEndId></PmtId>
         <Amt><InstdAmt Ccy="EUR">${amt(p.amount)}</InstdAmt></Amt>${p.bic ? `
         <CdtrAgt><FinInstnId><BIC>${cleanIban(p.bic)}</BIC></FinInstnId></CdtrAgt>` : ''}
-        <Cdtr><Nm>${esc(p.name)}</Nm></Cdtr>
+        <Cdtr><Nm>${esc(sepaText(p.name, 70))}</Nm></Cdtr>
         <CdtrAcct><Id><IBAN>${cleanIban(p.iban)}</IBAN></Id></CdtrAcct>
-        <RmtInf><Ustrd>${esc(p.remittance)}</Ustrd></RmtInf>
+        <RmtInf><Ustrd>${esc(sepaText(p.remittance, 140))}</Ustrd></RmtInf>
       </CdtTrfTxInf>`).join('');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -46,7 +61,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
       <CreDtTm>${created}</CreDtTm>
       <NbOfTxs>${nbTx}</NbOfTxs>
       <CtrlSum>${total}</CtrlSum>
-      <InitgPty><Nm>${esc(debtor.name)}</Nm></InitgPty>
+      <InitgPty><Nm>${esc(sepaText(debtor.name, 70))}</Nm></InitgPty>
     </GrpHdr>
     <PmtInf>
       <PmtInfId>${msgId}</PmtInfId>
@@ -56,7 +71,7 @@ export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): strin
       <CtrlSum>${total}</CtrlSum>
       <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>
       <ReqdExctnDt>${execDate}</ReqdExctnDt>
-      <Dbtr><Nm>${esc(debtor.name)}</Nm></Dbtr>
+      <Dbtr><Nm>${esc(sepaText(debtor.name, 70))}</Nm></Dbtr>
       <DbtrAcct><Id><IBAN>${cleanIban(debtor.iban)}</IBAN></Id></DbtrAcct>
       <DbtrAgt><FinInstnId><BIC>${cleanIban(debtor.bic)}</BIC></FinInstnId></DbtrAgt>
       <ChrgBr>SLEV</ChrgBr>${txs}
