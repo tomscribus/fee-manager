@@ -28,7 +28,7 @@ export type Statement = typeof commissionStatements.$inferSelect;
 export type FeeItem   = typeof feeItems.$inferSelect;
 
 export type StatementWithItems = Statement & { items: FeeItem[] };
-export type StatementSummary  = Statement & { items: FeeItem[]; itemCount: number; categories: string[] };
+export type StatementSummary  = Statement & { items: FeeItem[]; itemCount: number; categories: string[]; minInstallDate: string | null; maxInstallDate: string | null };
 
 // A persisted commission line in the ledger: the fee item + its statement's
 // status and owner.
@@ -80,6 +80,10 @@ export class StatementRepository {
           total:          commissionStatements.total,
           createdAt:      commissionStatements.createdAt,
           itemCount:      sql<number>`count(${feeItems.id})`.as('item_count'),
+          // Période réelle du relevé = du plus ancien au plus récent des dates de POSE
+          // (lignes payables). ISO 'YYYY-MM-DD' → MIN/MAX lexicographique = chronologique.
+          minInstallDate: sql<string | null>`min(${feeItems.installDate})`.as('min_install_date'),
+          maxInstallDate: sql<string | null>`max(${feeItems.installDate})`.as('max_install_date'),
         })
         .from(commissionStatements)
         // jointure sur les lignes PAYABLES uniquement → le compte ignore les consommées
