@@ -70,6 +70,7 @@ export function analyzeText(text: string, expected: Expected): OcrResult {
   const inv  = parseTotals(text);
   const disc: string[] = [];
   const expHt = round2(expected.totalHt);
+  const assujetti = expected.vatEligible !== false;   // assujetti TVA → facture HT + TVA + TTC
 
   if (inv.totalHt === null) {
     disc.push('Total HT non trouvé dans la facture');
@@ -79,7 +80,7 @@ export function analyzeText(text: string, expected: Expected): OcrResult {
 
   // TTC vérifié uniquement si le payé est assujetti à la TVA. Un non-assujetti
   // (293 B) facture en HT seul → pas de ligne TTC à exiger.
-  if (expected.vatEligible !== false) {
+  if (assujetti) {
     const expTtc = round2(expected.totalHt * TVA_RATE);
     if (inv.totalTtc === null) {
       disc.push('Total TTC non trouvé dans la facture');
@@ -99,14 +100,20 @@ export function analyzeText(text: string, expected: Expected): OcrResult {
 
   const used = new Set<number>();
   for (const exp of expected.lines) {
-    const target = round2(exp.amountHt);
-    const idx = lineItems.findIndex((it, i) => !used.has(i) && Math.abs(it.amount - target) <= 0.02);
+    const targetHt  = round2(exp.amountHt);
+    const targetTtc = round2(exp.amountHt * TVA_RATE);
+    // Assujetti : la facture peut détailler ses lignes en HT OU en TTC (ligne × 1,2) →
+    // on accepte les deux, sinon une facture correcte détaillée en TTC serait faussement
+    // rejetée. Non-assujetti (293 B) = HT seul.
+    const matches = (a: number) =>
+      Math.abs(a - targetHt) <= 0.02 || (assujetti && Math.abs(a - targetTtc) <= 0.02);
+    const idx = lineItems.findIndex((it, i) => !used.has(i) && matches(it.amount));
     if (idx === -1) {
-      disc.push(`Ligne « ${exp.label} » (${eur(target)} €) introuvable dans la facture`);
+      disc.push(`Ligne « ${exp.label} » (${eur(targetHt)} €) introuvable dans la facture`);
     } else {
       used.add(idx);
       if (!/[A-Za-zÀ-ÿ]{3,}/.test(lineItems[idx].line)) {
-        disc.push(`Ligne à ${eur(target)} € sans libellé identifiable`);
+        disc.push(`Ligne à ${eur(targetHt)} € sans libellé identifiable`);
       }
     }
   }

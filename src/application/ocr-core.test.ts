@@ -43,6 +43,24 @@ test('total HT faux → non conforme (garde contre lignes en trop)', () => {
   expect(analyzeText(text, { totalHt: 500, lines: [{ label: 'A', amountHt: 500 }] }).match).toBe(false);
 });
 
+// Assujetti : la facture peut détailler ses lignes en TTC (ligne × 1,2) — ne doit PAS
+// être faussement rejetée (le HT n'apparaît alors nulle part en détail).
+test('assujetti : facture détaillée en TTC (ligne × 1,2) → conforme', () => {
+  const text = inv([
+    'Pose photovoltaïque Dupont   600,00 €',   // 500 HT affiché en TTC
+    'Pose ITE Martin              600,00 €',   // 500 HT affiché en TTC
+    ...totals(1000),
+  ]);
+  const expected: Expected = { totalHt: 1000, lines: [{ label: 'PV', amountHt: 500 }, { label: 'ITE', amountHt: 500 }] };
+  expect(analyzeText(text, expected).match).toBe(true);
+});
+
+test('non-assujetti (293 B) : pas d’alternative TTC, la ligne doit matcher en HT', () => {
+  const text = inv(['Prestation  600,00 €', 'Total H.T. : 500,00 €']);  // ligne 600 ≠ 500 HT, pas de TVA
+  const r = analyzeText(text, { totalHt: 500, vatEligible: false, lines: [{ label: 'X', amountHt: 500 }] });
+  expect(r.match).toBe(false);  // 600 ne matche pas 500, et un non-assujetti n'a pas de TTC
+});
+
 // Format RÉEL de Workers AI toMarkdown : tableau markdown à pipes (les totaux
 // « | Total H.T. : | 1 300,00 EUR | » buttaient sur le `|`).
 test('format markdown toMarkdown (pipes) → totaux + lignes reconnus', () => {
