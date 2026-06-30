@@ -262,8 +262,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // Upload de la facture (non-admin only).
   router.post('/:id/invoice', requireCommercial, loadStatement, async (c) => {
     const loaded = c.get('statement')!;
-    if (loaded.status !== 'validated' && loaded.status !== 'accepted')
-      return c.json({ error: "La facture ne peut être uploadée qu'après validation" }, 400);
+    // UNIQUEMENT sur un relevé `validated` : une fois `accepted`, la facture OCR-vérifiée
+    // est FIGÉE — autoriser un re-upload permettrait de la remplacer (et de re-figer
+    // vatEligible HT↔TTC) après coup, donc de changer le montant payé. L'acceptation exige
+    // déjà une facture (cf. /accept), donc le dépôt a forcément lieu pendant `validated`.
+    if (loaded.status !== 'validated')
+      return c.json({ error: "La facture ne peut être déposée que sur un relevé validé (figée après acceptation)" }, 400);
 
     const formData = await c.req.formData();
     const file = formData.get('file');
