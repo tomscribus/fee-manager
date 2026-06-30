@@ -17,6 +17,14 @@ export type InvoiceBackend = {
   retrieve(pathOrKey: string): Promise<{ stream: ReadableStream; contentType: string } | null>;
 };
 
+// Cache module-level (persiste entre requêtes dans le même isolate Worker) de la liste des
+// crmusers candidats. La requête CRM /estimates/installed-crmusers est lourde et la liste
+// change lentement → on la garde quelques minutes pour que « Générer pour TOUS » (qui appelle
+// /candidates) soit quasi instantané dès le 2e clic. Pas d'invalidation : générer un relevé
+// ne change pas QUI est candidat (= qui a des devis installés).
+let candidatesCache: { at: number; data: number[] } | null = null;
+const CANDIDATES_TTL_MS = 5 * 60 * 1000;
+
 export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend, billingRepo: BillingRepository) {
   const router = new Hono<HonoEnv>();
 
@@ -95,8 +103,14 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // Crmusers candidats à un relevé (ont des devis installés) → « Générer tous »
   // n'itère que sur eux au lieu des ~581.
   router.get('/candidates', requireAdmin, async (c) => {
+    const now = Date.now();
+    if (candidatesCache && now - candidatesCache.at < CANDIDATES_TTL_MS) {
+      return c.json({ data: candidatesCache.data }, 200);
+    }
     const json = await crm.get<{ data?: number[] }>('/estimates/installed-crmusers');
-    return c.json({ data: json.data ?? [] }, 200);
+    const data = json.data ?? [];
+    candidatesCache = { at: now, data };
+    return c.json({ data }, 200);
   });
 
   // Génération par lot CÔTÉ SERVEUR : le navigateur envoie quelques chunks au lieu
