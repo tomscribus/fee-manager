@@ -40,6 +40,14 @@ describe('range bracket lookup', () => {
   test('a missing field resolves to 0 and hits the bracket covering 0', () => {
     expect(run(range('p'), {})).toBe(5);             // 0 ∈ [0, 100)
   });
+
+  // Le feed CRM sérialise des nombres en string ("150"). resolveAmount doit coercer comme
+  // l'évaluateur — sinon la règle matche mais calcule 0 (commission perdue en silence).
+  test('un champ numérique en STRING est coercé, pas traité comme 0', () => {
+    expect(run(range('p'), { p: '150' })).toBe(10);  // "150" → bracket [100,200), pas 0→5
+    expect(run(range('p'), { p: '50' })).toBe(5);
+    expect(run(range('p'), { p: 'abc' })).toBe(5);   // non-nombre → 0 ∈ [0,100), inchangé
+  });
 });
 
 // The ITE shape: surface × grid(price/m²), with an open-ended top tier.

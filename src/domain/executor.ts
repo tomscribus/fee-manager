@@ -127,7 +127,10 @@ export class RuleExecutor {
     amountField: string,
     rootItem: Record<string, unknown>,
   ): number {
-    const value = getField(rootItem, amountField);
-    return typeof value === "number" ? value : 0;
+    // Coerce comme l'évaluateur (Number(value)) : le feed CRM sérialise des nombres en
+    // string ("60"). Un typeof strict renvoyait 0 → la règle MATCHAIT (l'évaluateur coerce
+    // déjà) mais calculait 0 → commission nulle « consommée » en silence. NaN/non-nombre → 0.
+    const n = Number(getField(rootItem, amountField));
+    return Number.isFinite(n) ? n : 0;
   }
 }
