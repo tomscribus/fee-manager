@@ -237,17 +237,28 @@ export class StatementRepository {
       .values({ commercialId, commercialName, idAffiliate, total: 0, status: 'generated' })
       .returning();
 
-    let createdItems: FeeItem[] = [];
-    if (items.length > 0) {
-      createdItems = await this.insertFeeItemsChunked(this.db, statement.id, items);
-      // total = somme des lignes DÉJÀ arrondies au centime (≠ round(somme des euros)).
-      await this.recalcTotal(statement.id);
+    // Le relevé EXISTE désormais. L'insertion des lignes se fait en plusieurs appels D1
+    // séparés (pas de transaction inter-statements) : si un chunk échoue, on SUPPRIME le
+    // relevé pour ne pas laisser un orphelin PARTIEL — qui, via l'index unique +
+    // findOpenStatementForCommercial, bloquerait toute régénération et perdrait des
+    // commissions en silence. (Un échec UNIQUE sur l'insert du relevé ci-dessus remonte
+    // AVANT ce try → géré par generateForPerson.) La cascade FK efface les lignes du chunk.
+    try {
+      let createdItems: FeeItem[] = [];
+      if (items.length > 0) {
+        createdItems = await this.insertFeeItemsChunked(this.db, statement.id, items);
+        // total = somme des lignes DÉJÀ arrondies au centime (≠ round(somme des euros)).
+        await this.recalcTotal(statement.id);
+      }
+      // total exact = somme des CENTIMES des lignes PAYABLES (cohérent avec recalcTotal et
+      // l'affichage ; une ligne consommée hors-payable ne doit jamais compter dans le total).
+      const payableItems = createdItems.filter(i => i.payable);
+      const total = fromCents(payableItems.reduce((s, i) => s + toCents(i.amount), 0));
+      return { ...statement, total, items: payableItems };
+    } catch (err) {
+      await this.delete(statement.id).catch(() => {});   // nettoie l'orphelin, ne masque pas l'erreur
+      throw err;
     }
-    // total exact = somme des CENTIMES des lignes PAYABLES (cohérent avec recalcTotal et
-    // l'affichage ; une ligne consommée hors-payable ne doit jamais compter dans le total).
-    const payableItems = createdItems.filter(i => i.payable);
-    const total = fromCents(payableItems.reduce((s, i) => s + toCents(i.amount), 0));
-    return { ...statement, total, items: payableItems };
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {

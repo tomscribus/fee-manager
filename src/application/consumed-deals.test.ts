@@ -4,6 +4,7 @@
 import { test, expect } from 'bun:test';
 import { makeApp } from '../test-helpers/harness';
 import { StatementRepository } from '../infrastructure/db/statement-repository';
+import type { Db } from '../infrastructure/db/client';
 
 test('une ligne consommée est persistée + comptée pour la dédup, mais cachée du relevé', async () => {
   const { db } = makeApp();
@@ -32,6 +33,30 @@ test('le total ignore les lignes consommées même à montant non nul (recalcTot
   ]);
   expect(s.total).toBe(100);                                  // create : 100, pas 150
   expect((await repo.findById(s.id))!.total).toBe(100);       // recalcTotal aussi : 100
+});
+
+test('create : échec d’insertion des lignes → relevé supprimé (pas d’orphelin partiel qui bloque la régénération)', async () => {
+  const { db } = makeApp();
+  // db qui fait échouer le 2e insert (= le chunk de LIGNES ; le 1er insert = le relevé passe).
+  let inserts = 0;
+  const failing = new Proxy(db as object, {
+    get(target, prop, recv) {
+      if (prop === 'insert') return (table: unknown) => {
+        if (++inserts >= 2) return { values: () => ({ returning: async () => { throw new Error('insert lignes KO'); } }) };
+        return (Reflect.get(target, 'insert') as (t: unknown) => unknown).call(target, table);
+      };
+      return Reflect.get(target, prop, recv);
+    },
+  }) as unknown as Db;
+
+  const repo = new StatementRepository(failing);
+  await expect(repo.create(5, 'X', [{ type: 'rule_commission', label: 'a', amount: 10, dealProjectId: 1 }]))
+    .rejects.toThrow('insert lignes KO');
+
+  // Le relevé (créé au 1er insert) doit avoir été SUPPRIMÉ → aucun orphelin ouvert → la
+  // régénération reste possible (sinon l'index unique #1 la bloquerait à jamais).
+  const stuck = await new StatementRepository(db).findOpenStatementForCommercial(5);
+  expect(stuck).toBeNull();
 });
 
 test('le grand-livre (ledger) exclut aussi les lignes consommées', async () => {
