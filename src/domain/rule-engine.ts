@@ -102,16 +102,34 @@ export class RuleEngine {
     const sortedProducing = [...producing].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     for (const rule of sortedProducing) {
       if (!this.matchesAcrossLines(rule.conditions, record, ctxLines, rule.conditionMode)) continue;
-      // Ligne de calcul : la 1re qui produit > 0, sinon la 1re ligne (cas ≤ 0 consommé).
-      const line = this.findPrimaryLine(rule.conclusion!, record, ctxLines) ?? ctxLines[0];
 
-      const detailed = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: line });
-      // Montant non-fini (ex. conclusion lines.* évaluée sur un devis SANS ligne →
-      // champ absent → NaN) ⇒ 0. Le devis est alors juste « consommé » (commission nulle).
-      const earned = Number.isFinite(detailed.amount) ? detailed.amount : 0;
+      const lineConds = rule.conditions.filter(c => this.isLineField(c));
+      let earned: number;
+      let terms: FormulaTermDetail[] = [];
+
+      if (rule.conclusion!.aggregate === 'sum' && lineConds.length > 0) {
+        // Agrégation : on applique la conclusion à CHAQUE ligne qui remplit les
+        // conditions-ligne, et on somme (ex. 150 × quantity par ligne split → Σ). Repli
+        // sur la ligne primaire si pas de condition-ligne (garde ci-dessus).
+        let sum = 0;
+        for (const line of ctxLines) {
+          if (!this.evaluator.evaluateAll(lineConds, { ...record, lines: line })) continue;
+          const a = this.executor.compute(rule.conclusion!, { ...record, lines: line });
+          if (Number.isFinite(a)) sum += a;
+        }
+        earned = sum;
+      } else {
+        // Standard : la 1re ligne qui produit > 0, sinon la 1re ligne (cas ≤ 0 consommé).
+        const line = this.findPrimaryLine(rule.conclusion!, record, ctxLines) ?? ctxLines[0];
+        const detailed = this.executor.computeDetailed(rule.conclusion!, { ...record, lines: line });
+        // Montant non-fini (conclusion lines.* sur un devis SANS ligne → NaN) ⇒ 0.
+        earned = Number.isFinite(detailed.amount) ? detailed.amount : 0;
+        terms = detailed.terms;
+      }
+
       amount += earned;
-      // `terms` only carries weight for formula rules; omit it for fixed/range.
-      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(detailed.terms.length > 0 && { terms: detailed.terms }) });
+      // `terms` only carries weight for formula rules; omit it for fixed/range/sum.
+      hits.push({ ruleId: rule.id, ruleName: rule.name, amount: earned, ...(terms.length > 0 && { terms }) });
       produced = true;
       break;
     }
@@ -166,6 +184,11 @@ export class RuleEngine {
       return this.evaluator.evaluateAll([cond], record);
     };
     return conditions.every(checkOne);
+  }
+
+  // Une condition porte-t-elle sur une ligne (champ lines.*) ?
+  private isLineField(cond: Condition): boolean {
+    return String((cond.params as Record<string, unknown>)['field'] ?? '').startsWith('lines.');
   }
 
   // The first line that produces a non-zero amount for this conclusion.

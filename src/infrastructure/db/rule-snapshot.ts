@@ -23,7 +23,9 @@ export function snapshotOf(rule: Rule): RuleVersionSnapshot {
     conditionMode: rule.conditionMode,
     ruleSetId: rule.ruleSetId,
     conditions: rule.conditions.map((c) => ({ type: c.type, params: c.params })),
-    conclusion: rule.conclusion ? { params: rule.conclusion.params } : null,
+    conclusion: rule.conclusion
+      ? { params: rule.conclusion.params, ...(rule.conclusion.aggregate && { aggregate: rule.conclusion.aggregate }) }
+      : null,
   };
 }
 
@@ -46,6 +48,8 @@ export function ruleFromSnapshot(s: RuleVersionSnapshot, ruleId: number): Rule {
       dataSourceId: null,
       sortOrder: 0,
     })),
-    conclusion: s.conclusion ? { params: s.conclusion.params as ConclusionParams } : null,
+    conclusion: s.conclusion
+      ? { params: s.conclusion.params as ConclusionParams, ...(s.conclusion.aggregate && { aggregate: s.conclusion.aggregate }) }
+      : null,
   };
 }

@@ -115,7 +115,7 @@ export type RuleVersionSnapshot = {
   conditionMode: "each_any_line" | "all_same_line";
   ruleSetId: number;
   conditions: { type: string; params: unknown }[];
-  conclusion: { params: unknown } | null;
+  conclusion: { params: unknown; aggregate?: "sum" } | null;
 };
 
 export const ruleVersions = sqliteTable("rule_versions", {
@@ -153,6 +153,8 @@ export const ruleConclusions = sqliteTable("rule_conclusions", {
     .references(() => rules.id, { onDelete: "cascade" }),
   type: text("type").$type<ConclusionType>().notNull(),
   params: text("params", { mode: "json" }).$type<ConclusionParams>().notNull(),
+  // 'sum' = applique la conclusion à chaque ligne matchée et somme ; null = ligne primaire.
+  aggregate: text("aggregate").$type<"sum">(),
 });
 
 export const commissionStatements = sqliteTable("commission_statements", {

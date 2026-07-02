@@ -72,6 +72,10 @@ export type Condition = {
 
 export type Conclusion = {
   params: ConclusionParams;
+  // 'sum' : applique la conclusion à CHAQUE ligne qui remplit les conditions-ligne
+  // (lines.*) de la règle, et somme les résultats. Nécessite ≥1 condition-ligne ; sinon
+  // repli sur la ligne primaire. Absent = comportement standard (ligne primaire unique).
+  aggregate?: 'sum';
 };
 
 export type RuleSet = {

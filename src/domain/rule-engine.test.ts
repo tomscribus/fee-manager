@@ -64,6 +64,35 @@ describe('producing rules', () => {
     expect(out.amount).toBeCloseTo(999.167, 3);
   });
 
+  test('aggregate sum : conclusion appliquée à CHAQUE ligne matchée puis sommée', () => {
+    const r = rule({
+      id: 10, ruleSetId: 1,
+      conditions: [cond(ConditionType.FieldEq, { field: 'lines.material_category', value: 'split' })],
+      conclusion: {
+        aggregate: 'sum',
+        params: { kind: ConclusionType.Formula, base: { kind: 'fixed', amount: 150 }, multipliers: [{ kind: 'field', field: 'lines.quantity' }], additions: [] },
+      },
+    });
+    const record: RuleRecord = { id: 1, lines: [
+      { material_category: 'split', quantity: 2 },
+      { material_category: 'split', quantity: 3 },
+      { material_category: 'gaine', quantity: 5 },   // pas un split → ignorée
+    ] };
+    const [out] = engine.calculate([record], [ruleSet(1)], [r]);
+    expect(out.amount).toBe(750);   // 150×2 + 150×3 ; la ligne gaine n'entre pas
+  });
+
+  test('aggregate sum sans condition-ligne : repli sur la ligne primaire (une fois)', () => {
+    const r = rule({
+      id: 10, ruleSetId: 1,
+      conditions: [alwaysTrue],   // record-level, aucune condition lines.*
+      conclusion: { aggregate: 'sum', params: { kind: ConclusionType.Fixed, amount: 150 } },
+    });
+    const record: RuleRecord = { id: 1, lines: [{ quantity: 2 }, { quantity: 3 }] };
+    const [out] = engine.calculate([record], [ruleSet(1)], [r]);
+    expect(out.amount).toBe(150);   // pas de condition-ligne → fallback → 150 une seule fois
+  });
+
   test('record earning nothing is excluded', () => {
     const r = rule({ id: 10, ruleSetId: 1, conditions: [cond(ConditionType.FieldEq, { field: 'category', value: 'X' })], conclusion: fixed(100) });
     expect(engine.calculate([{ id: 1, category: 'Y', lines: [] }], [ruleSet(1)], [r])).toHaveLength(0);

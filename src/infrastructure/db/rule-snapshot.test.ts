@@ -23,11 +23,23 @@ const modifier: Rule = {
   conditions: [{ type: ConditionType.FieldExists, params: { field: 'id' }, dataSourceId: null, sortOrder: 0 }],
   conclusion: { params: { kind: ConclusionType.Modifier, operation: 'multiply', value: 1.2 } },
 };
-const records: RuleRecord[] = [{ id: 1, lines: [{ power_kwc: 6, total_ht: 9000 }] }];
+const set2: RuleSet = { id: 2, name: 's2', enabled: true, dataSourceId: 1, conditions: [] };
+// Règle à AGRÉGATION (aggregate:'sum') : si le snapshot ne capture pas `aggregate`, la
+// version rejouée retomberait sur la ligne primaire → résultat différent → test rouge.
+const summing: Rule = {
+  id: 44, name: 'splits', priority: 9, enabled: true, archived: false, currentVersionId: 9,
+  ruleSetId: 2, conditionMode: 'each_any_line',
+  conditions: [{ type: ConditionType.FieldEq, params: { field: 'lines.material_category', value: 'split' }, dataSourceId: null, sortOrder: 0 }],
+  conclusion: { aggregate: 'sum', params: { kind: ConclusionType.Formula, base: { kind: 'fixed', amount: 150 }, multipliers: [{ kind: 'field', field: 'lines.quantity' }], additions: [] } },
+};
+const records: RuleRecord[] = [{ id: 1, lines: [
+  { power_kwc: 6, total_ht: 9000, material_category: 'split', quantity: 2 },
+  { material_category: 'split', quantity: 3 },
+] }];
 
 test('snapshot → règle reconstruite = même résultat moteur (idempotence vs calcul initial)', () => {
-  const rules = [producer, modifier];
-  const live     = engine.calculate(records, [set], rules);
-  const replayed = engine.calculate(records, [set], rules.map(r => ruleFromSnapshot(snapshotOf(r), r.id)));
+  const rules = [producer, modifier, summing];
+  const live     = engine.calculate(records, [set, set2], rules);
+  const replayed = engine.calculate(records, [set, set2], rules.map(r => ruleFromSnapshot(snapshotOf(r), r.id)));
   expect(replayed).toEqual(live);
 });

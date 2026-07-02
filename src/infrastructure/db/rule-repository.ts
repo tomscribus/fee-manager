@@ -62,6 +62,7 @@ export class RuleRepository {
         ruleId: rule.id,
         type: input.conclusion.params.kind,
         params: input.conclusion.params,
+        aggregate: input.conclusion.aggregate ?? null,
       }),
     ]);
 
@@ -118,6 +119,7 @@ export class RuleRepository {
             ruleId: id,
             type: input.conclusion.params.kind,
             params: input.conclusion.params,
+            aggregate: input.conclusion.aggregate ?? null,
           }),
         );
       }
@@ -211,7 +213,9 @@ export class RuleRepository {
         dataSourceId: c.dataSourceId ?? null,
         sortOrder: c.sortOrder,
       })),
-      conclusion: row.conclusion ? { params: row.conclusion.params } : null,
+      conclusion: row.conclusion
+        ? { params: row.conclusion.params, ...(row.conclusion.aggregate && { aggregate: row.conclusion.aggregate }) }
+        : null,
     };
   }
 
