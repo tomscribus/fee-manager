@@ -190,6 +190,11 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     // été déposée au préalable (invoicePath n'est posé qu'après contrôle OCR).
     if (!loaded.invoicePath)
       return c.json({ error: 'Une facture conforme doit être déposée avant d\'accepter le relevé' }, 400);
+    // IBAN + BIC obligatoires : sans coordonnées bancaires complètes, le commercial ne
+    // peut pas être payé par virement SEPA → on bloque l'acceptation.
+    const billing = await billingRepo.findByCrmuser(loaded.commercialId);
+    if (!billing?.iban || !billing?.bic)
+      return c.json({ error: 'Renseignez votre IBAN et votre BIC/SWIFT avant d\'accepter le relevé' }, 400);
     return c.json(await service.updateStatus(loaded.id, 'accepted'), 200);
   });
 

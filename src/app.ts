@@ -61,7 +61,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins, company }: AppD
     app.use(cors({
       origin:       corsOrigins,   // tableau d'origines explicites → ACAO reflète l'origine (jamais `*`)
       credentials:  true,          // requis pour que le cookie SSO `id_at` soit envoyé/accepté en cross-origin
-      allowHeaders: ['Authorization', 'Content-Type'],
+      allowHeaders: ['Authorization', 'Content-Type', 'X-Impersonate'],
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     }));
   }
