@@ -44,6 +44,13 @@ export class IntrospectionService {
       const vals = enums.get(prop.name);
       if (vals) prop.values = vals;
     }
+    // `feed_scope` est ajouté PAR crmuser (tagScope) côté CRM → il n'apparaît PAS dans
+    // l'échantillon d'introspection (feed générique), mais c'est un VRAI champ. On l'inclut
+    // toujours pour qu'il survive à une ré-introspection — sinon les règles qui filtrent
+    // dessus (affilié/interne) se cassent en silence à chaque « recharger le datastore ».
+    if (!properties.some(p => p.name === 'feed_scope')) {
+      properties.push({ name: 'feed_scope', label: 'feed scope', type: 'string', values: ['affiliate', 'internal'] });
+    }
     return properties;
   }
 
