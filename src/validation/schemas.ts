@@ -36,4 +36,6 @@ export const ConclusionSchema = z.object({
     z.object({ kind: z.literal(ConclusionType.Range),    field: z.string().min(1), brackets: z.array(RangeBracketSchema).min(1) }),
     z.object({ kind: z.literal(ConclusionType.Modifier), operation: z.enum(['multiply', 'add', 'subtract']), value: z.number() }),
   ]),
+  // 'sum' = applique la conclusion à chaque ligne matchée et somme (cf. moteur).
+  aggregate: z.literal('sum').optional(),
 });
