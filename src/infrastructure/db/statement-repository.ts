@@ -1,4 +1,4 @@
-import { eq, inArray, and, gte, lte, desc, sql, type SQL } from 'drizzle-orm';
+import { eq, inArray, and, gte, lte, desc, sql, isNotNull, type SQL } from 'drizzle-orm';
 import { toCents, fromCents } from '../../lib/money';
 import type { Db } from './client';
 import { deleteById } from './repo-helpers';
@@ -14,6 +14,7 @@ export type FeeItemInput = {
   dealName?: string;
   amount: number;
   computedAmount?: number;   // montant moteur d'origine (défaut = amount)
+  totalTtc?: number;         // TTC du devis (info), affiché dans le détail
   payable?: boolean;         // false = ligne consommée (≤0) : dédupliquée mais cachée. Défaut true.
   rulesDetail?: RulesDetailEntry[];
   quoteRef?: string;
@@ -49,6 +50,23 @@ function collectItems(rows: { item: FeeItem | null }[]): FeeItem[] {
 
 export class StatementRepository {
   constructor(private readonly db: Db) {}
+
+  // Ids de DEVIS (le champ `dealProjectId` stocke en réalité l'id_prestation, pas le
+  // projet) distincts des lignes PAYABLES d'un lot de relevés → envoyés au CRM au paiement,
+  // qui remonte au projet pour poser fee_status='paid'. Payables seulement : on ne flague
+  // que les devis réellement commissionnés (les lignes consommées ≤0 ne sont pas un paiement).
+  async estimateIdsForStatements(statementIds: number[]): Promise<number[]> {
+    if (statementIds.length === 0) return [];
+    const rows = await this.db
+      .selectDistinct({ projectId: feeItems.dealProjectId })
+      .from(feeItems)
+      .where(and(
+        inArray(feeItems.statementId, statementIds),
+        eq(feeItems.payable, true),
+        isNotNull(feeItems.dealProjectId),
+      ));
+    return rows.map(r => r.projectId).filter((id): id is number => id != null);
+  }
 
   async findByCommercialId(commercialId: number): Promise<StatementWithItems[]> {
     const rows = await this.db
@@ -347,6 +365,7 @@ export class StatementRepository {
       dealName:          i.dealName ?? null,
       amount:            i.amount,
       computedAmount:    i.computedAmount ?? i.amount,
+      totalTtc:          i.totalTtc ?? null,
       payable:           i.payable ?? true,
       adjustmentComment: null,
       rulesDetail:       i.rulesDetail ?? null,

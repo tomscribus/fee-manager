@@ -49,6 +49,10 @@ export const ruleSets = sqliteTable("rule_sets", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  // 'cumulative' (défaut) = s'additionne aux autres ; 'exclusive' = court-circuite le reste
+  // POUR CE DEVIS dès qu'il produit. `priority` ordonne les exclusifs (plus grand = 1er évalué).
+  mode: text("mode").$type<"cumulative" | "exclusive">().notNull().default("cumulative"),
+  priority: integer("priority").notNull().default(0),
   // The data source (CRM feed) this set operates on. A set only runs when the
   // current run targets its data source — that's how internal vs affiliate
   // rules are kept apart, without the engine knowing any "role".
@@ -244,6 +248,9 @@ export const feeItems = sqliteTable("fee_items", {
   // de l'ajustement admin (null si non ajusté). Stockés en centimes, exposés en euros.
   amount: moneyCents("amount").notNull(),
   computedAmount: moneyCents("computed_amount"),
+  // Montant TTC du DEVIS (valeur de la vente), informatif — affiché dans le détail. Null
+  // pour les lignes générées avant l'ajout du champ.
+  totalTtc: moneyCents("total_ttc"),
   // false = ligne « consommée » : un devis traité par une règle dont la commission
   // nette est ≤ 0 (plancher 0). Stockée pour la DÉDUPLICATION (le devis ne réapparaît
   // plus aux cycles suivants) mais EXCLUE de l'affichage du relevé et du total.

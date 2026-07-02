@@ -39,6 +39,7 @@ export const fakeCrm = {
   apiToken: 'test',
   get: async () => ({ data: [] }),
   getOptional: async () => null,
+  post: async () => ({}),
 } as unknown as CrmClient;
 
 export const fakeInvoiceBackend = {

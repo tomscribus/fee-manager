@@ -9,6 +9,8 @@ import { ConditionSchema, normalizeConditions } from '../validation/schemas';
 const CreateRuleSetSchema = z.object({
   name:         z.string().min(1),
   enabled:      z.boolean().optional(),
+  mode:         z.enum(['cumulative', 'exclusive']).optional(),
+  priority:     z.number().int().optional(),
   dataSourceId: z.number().int().nullable().optional(),
   conditions:   z.array(ConditionSchema),
 });

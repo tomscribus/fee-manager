@@ -78,12 +78,19 @@ export type Conclusion = {
   aggregate?: 'sum';
 };
 
+export type RuleSetMode = 'cumulative' | 'exclusive';
+
 export type RuleSet = {
   id: number;
   name: string;
   enabled: boolean;
   dataSourceId: number | null;
   conditions: Condition[];
+  // 'cumulative' (défaut) : s'additionne aux autres groupes cumulatifs (historique).
+  // 'exclusive' : dès qu'il PRODUIT, il court-circuite tout le reste POUR CE DEVIS (bypass) ;
+  //   les groupes exclusifs sont évalués par priorité décroissante, le 1er qui produit gagne.
+  mode: RuleSetMode;
+  priority: number;   // ordonne les groupes exclusifs (plus grand = évalué en premier)
 };
 
 export type Rule = {

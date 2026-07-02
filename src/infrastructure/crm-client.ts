@@ -52,6 +52,26 @@ export class CrmClient {
     return res.json() as Promise<T>;
   }
 
+  /** POST JSON (écriture CRM). Lève sur !ok — l'appelant décide du sort de l'échec. */
+  async post<T>(path: string, body: unknown): Promise<T> {
+    await this.semaphore.acquire();
+    const controller = new AbortController();
+    const timeout    = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        method:  'POST',
+        headers: { ...this.authHeaders(), 'Content-Type': 'application/json' },
+        body:    JSON.stringify(body),
+        signal:  controller.signal,
+      });
+      if (!res.ok) throw new Error(`POST ${this.baseUrl}${path} → HTTP ${res.status}`);
+      return res.json() as Promise<T>;
+    } finally {
+      clearTimeout(timeout);
+      this.semaphore.release();
+    }
+  }
+
   authHeaders(): Record<string, string> {
     return this.apiToken ? { Authorization: `Bearer ${this.apiToken}` } : {};
   }

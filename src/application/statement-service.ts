@@ -62,6 +62,7 @@ export class StatementService {
           dealName:      estimateName,
           amount:         item.amount,
           computedAmount: item.amount,
+          totalTtc:      (item.data['total_ttc'] as number | undefined) ?? undefined,
           payable:        item.amount > 0,   // 0 = consommé (caché) ; >0 = ligne payable
           rulesDetail:    item.rules,
           quoteRef:      (item.data['quote_ref'] as string | undefined) ?? undefined,
@@ -160,6 +161,11 @@ export class StatementService {
   // Coche « lu/vérifié » sur une ligne (aide à la revue admin).
   setFeeItemReviewed(statementId: number, itemId: number, reviewed: boolean) {
     return this.statementRepo.setFeeItemReviewed(statementId, itemId, reviewed);
+  }
+
+  // Devis (id_prestation) à flaguer « commission payée » côté CRM pour un lot de relevés.
+  estimateIdsForStatements(statementIds: number[]) {
+    return this.statementRepo.estimateIdsForStatements(statementIds);
   }
 
   // ── Commissions ledger (admin) ───────────────────────────────────────────────

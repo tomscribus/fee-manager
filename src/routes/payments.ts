@@ -4,6 +4,7 @@ import { zValidator } from '@hono/zod-validator';
 import { inScope, type HonoEnv, type Scope } from '../middleware/auth';
 import type { StatementService } from '../application/statement-service';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
+import type { CrmClient } from '../infrastructure/crm-client';
 import { buildSepaXml, type SepaDebtor, type SepaPayment } from '../application/sepa';
 import { round2, TVA_RATE } from '../lib/money';
 
@@ -15,7 +16,7 @@ type PayableRow = {
 
 // Paiement des commissions. Réservé au DAF (SoD : seul habilité à déclencher les
 // virements). Flux : relevés `accepted` → fichier SEPA pain.001 → marquer `paid`.
-export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor) {
+export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor, crm: CrmClient) {
   const router = new Hono<HonoEnv>();
 
   router.use('*', async (c, next) => {
@@ -95,14 +96,43 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   // Marque les relevés sélectionnés comme payés (accepted → paid, facture requise,
   // dans le périmètre). Transition ATOMIQUE (anti double-paiement) ; les ids non
   // payables sont renvoyés dans `skipped` (plus de swallow silencieux).
+  //
+  // CRM D'ABORD : on pose `fee_status=1` sur les projets côté CRM AVANT de marquer payé.
+  // Si l'appel CRM échoue → on ne marque RIEN payé → les relevés restent `accepted` →
+  // le DAF re-clique « Payer » (l'UPDATE CRM est idempotent, rejouable sans risque). Le
+  // virement SEPA étant manuel, ce bookkeeping peut attendre sans incohérence.
   router.post('/mark-paid', zValidator('json', idsSchema), async (c) => {
-    const scope = c.get('identity').scope;
-    let paid = 0;
-    const skipped: number[] = [];
-    for (const id of c.req.valid('json').statementIds) {
+    const scope     = c.get('identity').scope;
+    const requested = c.req.valid('json').statementIds;
+
+    // 1. Éligibilité (facture + périmètre). Les autres → skipped, pas de flag CRM ni paiement.
+    const skipped:  number[] = [];
+    const eligible: number[] = [];
+    for (const id of requested) {
       const st = await service.findById(id);
       if (!st || !st.invoicePath || !inScope(scope, st.idAffiliate)) { skipped.push(id); continue; }
-      // Conditionnel sur `accepted` : deux mark-paid concurrents → un seul réussit.
+      eligible.push(id);
+    }
+
+    // 2. CRM d'abord : flag des devis des relevés éligibles (le CRM remonte au projet).
+    //    Échec → rien n'est payé.
+    if (eligible.length > 0) {
+      const estimateIds = await service.estimateIdsForStatements(eligible);
+      if (estimateIds.length > 0) {
+        try {
+          await crm.post('/projects/fee-status', { ids: estimateIds });
+        } catch {
+          return c.json({
+            ok: false, paid: 0, skipped: requested, crmError: true,
+            error: 'Échec de la mise à jour CRM (fee_status). Aucun relevé marqué payé — réessayez « Payer ».',
+          }, 502);
+        }
+      }
+    }
+
+    // 3. CRM OK → transition atomique accepted → paid (conditionnelle : 2 clics concurrents → un seul passe).
+    let paid = 0;
+    for (const id of eligible) {
       const ok = await service.transition(id, 'accepted', 'paid');
       if (ok) paid++; else skipped.push(id);
     }

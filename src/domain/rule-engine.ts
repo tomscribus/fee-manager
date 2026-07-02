@@ -55,11 +55,29 @@ export class RuleEngine {
     const lines    = Array.isArray(record['lines']) ? (record['lines'] as RuleRecord[]) : [];
     const ctxLines: RuleRecord[] = lines.length > 0 ? lines : [{}];
 
+    // Phase EXCLUSIVE (court-circuit) : les groupes `exclusive`, triés par priorité
+    // décroissante. Le PREMIER qui PRODUIT gagne → on renvoie SON résultat seul POUR CE
+    // DEVIS (bypass total des autres groupes). Le devis est consommé même si ≤ 0.
+    const exclusive = ruleSets
+      .filter(s => s.mode === 'exclusive')
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    for (const ruleSet of exclusive) {
+      if (ruleSet.conditions.length > 0 &&
+          !this.matchesAcrossLines(ruleSet.conditions, record, ctxLines, 'each_any_line')) continue;
+      const set = this.computeRuleSet(rulesBySetId.get(ruleSet.id) ?? [], record, ctxLines);
+      if (set.produced) {
+        return { data: record, amount: Math.max(0, set.amount), rules: set.hits };
+      }
+    }
+
+    // Phase CUMULATIVE (historique) : aucun exclusif n'a produit → on somme les groupes
+    // cumulatifs qui matchent.
     const hits: RuleHit[] = [];
     let   total           = 0;
     let   produced        = false;   // au moins une règle PRODUCTRICE a matché
 
     for (const ruleSet of ruleSets) {
+      if (ruleSet.mode === 'exclusive') continue;   // déjà évalués ci-dessus (n'ont pas produit)
       if (ruleSet.conditions.length > 0 &&
           !this.matchesAcrossLines(ruleSet.conditions, record, ctxLines, 'each_any_line')) continue;
 
@@ -101,7 +119,14 @@ export class RuleEngine {
     // prioritaire qui calcule 0/négatif. Le devis reste « consommé » même à 0.
     const sortedProducing = [...producing].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     for (const rule of sortedProducing) {
-      if (!this.matchesAcrossLines(rule.conditions, record, ctxLines, rule.conditionMode)) continue;
+      // Une productrice SANS condition = catch-all : elle « matche » toujours, mais reste
+      // soumise au FIRST-MATCH par priorité comme les autres. En priorité basse = règle par
+      // défaut / fallback (ne tombe que si rien de plus prioritaire n'a matché) ; en priorité
+      // haute = elle passe en 1re et masque le reste du groupe. Les conditions du GROUPE gatent
+      // en amont (computeRecord), donc elle ne tombe que si le groupe est atteint.
+      const ruleMatches = rule.conditions.length === 0
+        || this.matchesAcrossLines(rule.conditions, record, ctxLines, rule.conditionMode);
+      if (!ruleMatches) continue;
 
       const lineConds = rule.conditions.filter(c => this.isLineField(c));
       let earned: number;

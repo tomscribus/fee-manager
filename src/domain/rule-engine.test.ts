@@ -31,8 +31,13 @@ function rule(o: Partial<Rule> & { id: number; ruleSetId: number; conclusion: Co
   };
 }
 
-function ruleSet(id: number, conditions: Condition[] = []): RuleSet {
-  return { id, name: `set-${id}`, enabled: true, dataSourceId: 1, conditions };
+function ruleSet(
+  id: number,
+  conditions: Condition[] = [],
+  mode: RuleSet['mode'] = 'cumulative',
+  priority = 0,
+): RuleSet {
+  return { id, name: `set-${id}`, enabled: true, mode, priority, dataSourceId: 1, conditions };
 }
 
 const fixed    = (amount: number): Conclusion => ({ params: { kind: ConclusionType.Fixed, amount } });
@@ -245,5 +250,71 @@ describe('consumption (commission <= 0)', () => {
     expect(out).toBeDefined();
     expect(out.amount).toBe(0);                    // NaN planché à 0
     expect(Number.isFinite(out.amount)).toBe(true);
+  });
+});
+
+// ── groupes EXCLUSIFS (court-circuit par devis) ─────────────────────────────────
+describe('groupes exclusifs (court-circuit)', () => {
+  const records: RuleRecord[] = [{ id: 1, lines: [{}] }];
+  const always: Condition = cond(ConditionType.FieldExists, { field: 'id' });   // toujours vraie
+  const fixed = (amount: number): Conclusion => ({ params: { kind: ConclusionType.Fixed, amount } });
+  const prod  = (id: number, setId: number, amount: number) =>
+    rule({ id, ruleSetId: setId, conditions: [always], conclusion: fixed(amount) });
+
+  test('un exclusif qui PRODUIT court-circuite les cumulatifs (son résultat seul)', () => {
+    const cumul = ruleSet(1, [], 'cumulative');
+    const excl  = ruleSet(2, [], 'exclusive', 10);
+    const [out] = engine.calculate(records, [cumul, excl], [prod(1, 1, 100), prod(2, 2, 500)]);
+    expect(out.amount).toBe(500);                          // exclusif seul, 100 ignoré
+    expect(out.rules.map(h => h.ruleId)).toEqual([2]);     // aucun hit du cumulatif
+  });
+
+  test('un exclusif qui NE produit PAS laisse la main aux cumulatifs', () => {
+    const cumul = ruleSet(1, [], 'cumulative');
+    const excl  = ruleSet(2, [], 'exclusive', 10);
+    const noMatch = rule({ id: 2, ruleSetId: 2, conditions: [cond(ConditionType.FieldEq, { field: 'nope', value: 'x' })], conclusion: fixed(500) });
+    const [out] = engine.calculate(records, [cumul, excl], [prod(1, 1, 100), noMatch]);
+    expect(out.amount).toBe(100);                          // fallback cumulatif
+  });
+
+  test('entre exclusifs, la priorité la plus HAUTE gagne', () => {
+    const a = ruleSet(1, [], 'exclusive', 5);
+    const b = ruleSet(2, [], 'exclusive', 10);
+    const [out] = engine.calculate(records, [a, b], [prod(1, 1, 300), prod(2, 2, 700)]);
+    expect(out.amount).toBe(700);                          // priorité 10 > 5
+  });
+
+  test('un exclusif qui produit ≤0 consomme quand même (bypass, montant 0)', () => {
+    const cumul = ruleSet(1, [], 'cumulative');
+    const excl  = ruleSet(2, [], 'exclusive', 10);
+    const [out] = engine.calculate(records, [cumul, excl], [prod(1, 1, 100), prod(2, 2, 0)]);
+    expect(out.amount).toBe(0);                            // exclusif à 0 gagne, 100 ignoré
+    expect(out.rules.map(h => h.ruleId)).toEqual([2]);
+  });
+});
+
+// ── productrice SANS condition (catch-all / fallback) ───────────────────────────
+describe('productrice sans condition (catch-all / fallback)', () => {
+  const fixed = (amount: number): Conclusion => ({ params: { kind: ConclusionType.Fixed, amount } });
+
+  test('sans condition = fallback : une conditionnelle plus prioritaire gagne, sinon le défaut tombe', () => {
+    const set = ruleSet(1);   // groupe sans condition de groupe
+    const specific = rule({ id: 1, ruleSetId: 1, priority: 10, conditions: [cond(ConditionType.FieldEq, { field: 'kind', value: 'A' })], conclusion: fixed(300) });
+    const fallback = rule({ id: 2, ruleSetId: 1, priority: 0, conclusion: fixed(100) });   // 0 condition
+    const [a] = engine.calculate([{ id: 1, kind: 'A', lines: [{}] }], [set], [specific, fallback]);
+    expect(a.amount).toBe(300);                       // spécifique gagne (prio 10)
+    const [b] = engine.calculate([{ id: 2, kind: 'B', lines: [{}] }], [set], [specific, fallback]);
+    expect(b.amount).toBe(100);                       // sinon → fallback (prio 0, sans condition)
+    expect(b.rules.map(h => h.ruleId)).toEqual([2]);
+  });
+
+  test('exclusif + productrice sans condition = valeur du champ, bypass (cas fee_fixed_amount)', () => {
+    const set = ruleSet(1, [cond(ConditionType.FieldGt, { field: 'fee_fixed_amount', value: 0 })], 'exclusive', 100);
+    const cumul = ruleSet(2, [], 'cumulative');
+    const r = rule({ id: 1, ruleSetId: 1, conclusion: { params: { kind: ConclusionType.Formula, base: { kind: 'field', field: 'fee_fixed_amount' }, multipliers: [], additions: [] } } });
+    const other = rule({ id: 2, ruleSetId: 2, conditions: [cond(ConditionType.FieldExists, { field: 'id' })], conclusion: fixed(999) });
+    const [out] = engine.calculate([{ id: 1, fee_fixed_amount: 4200, lines: [{}] }], [set, cumul], [r, other]);
+    expect(out.amount).toBe(4200);                    // = le champ, le cumulatif (999) est bypassé
+    expect(out.rules.map(h => h.ruleId)).toEqual([1]);
   });
 });

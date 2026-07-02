@@ -81,7 +81,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins, company }: AppD
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));
   app.route('/api/audit',        auditRouter(auditRepo));
   app.route('/api/billing',      billingRouter(billingRepo));
-  app.route('/api/payments',     paymentsRouter(statementSvc, billingRepo, company ?? { name: '', iban: '', bic: '' }));
+  app.route('/api/payments',     paymentsRouter(statementSvc, billingRepo, company ?? { name: '', iban: '', bic: '' }, crm));
 
   return app;
 }

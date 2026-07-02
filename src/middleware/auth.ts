@@ -18,6 +18,7 @@ export type Identity = {
   canPay: boolean;   // rôle DAF : seul habilité à déclencher les paiements (SoD)
   scope:  Scope;     // périmètre de gestion (population affilié/interne)
   claims: Record<string, unknown>;
+  canImpersonate?: boolean;   // vrai admin + DEV_IMPERSONATION (ou local) → bannière d'impersonation
 };
 
 // Rôles IdP donnant accès admin à fee-manager (+ leur périmètre).
@@ -42,7 +43,9 @@ export type Bindings = {
   // fallback non-vérifié. 'dev' = accepte les tokens NON vérifiés (local/test
   // UNIQUEMENT — le worker ne pose jamais ce flag).
   AUTH_MODE?:                string;
-  ALLOW_DEV_AUTH?:           string;   // 'true' ⇒ accepte AUSSI les tokens .dev (démos, par-dessus le SSO)
+  // 'true' ⇒ un VRAI admin (SSO) peut impersonner via le header X-Impersonate (bannière dev
+  // en prod). Ne contourne JAMAIS l'auth : sans token admin vérifié, aucun effet.
+  DEV_IMPERSONATION?:        string;
 
   COMPANY_NAME?:             string;   // compte débiteur entreprise (fichier SEPA)
   COMPANY_IBAN?:             string;
@@ -228,38 +231,45 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
   return null;   // token valide mais pas de compte CRM ⇒ pas d'accès
 }
 
+// Impersonation : un VRAI admin peut prendre l'identité passée dans X-Impersonate (un token
+// dev décodé) SI c'est activé — AUTH_MODE=dev (local) ou DEV_IMPERSONATION=true (prod). Gate
+// sur base.role==='admin' : un non-admin ne peut JAMAIS impersonner (le header est ignoré). Le
+// token de BASE reste vérifié (SSO en prod) → aucun contournement d'auth. `canImpersonate` est
+// posé sur l'identité effective pour piloter la bannière côté front.
+function withImpersonation(base: Identity, env: Bindings, header: string | undefined): Identity {
+  const allowed = (env.AUTH_MODE === 'dev' || env.DEV_IMPERSONATION === 'true') && base.role === 'admin';
+  if (!allowed) return { ...base, canImpersonate: false };
+  const imp = header ? resolveIdentity(`Bearer ${header}`) : null;
+  return imp ? { ...imp, canImpersonate: true } : { ...base, canImpersonate: true };
+}
+
 export async function authMiddleware(
   c: { req: { header: (k: string) => string | undefined }; env: Bindings; set: (k: string, v: unknown) => void; json: (b: unknown, s: number) => Response },
   next: () => Promise<void>,
 ): Promise<Response | void> {
-  const authHeader = c.req.header('Authorization');
+  const authHeader  = c.req.header('Authorization');
+  const impersonate = c.req.header('X-Impersonate');
 
   // MODE DEV explicite (local/test UNIQUEMENT) : identité depuis le Bearer NON
   // vérifié (ou TEST_JWT). Le worker de prod ne pose JAMAIS AUTH_MODE → jamais ici.
   if (c.env?.AUTH_MODE === 'dev') {
-    const devRaw = c.env?.TEST_JWT ?? c.env?.COMMERCIAL_DEV_IDENTITY;
+    const devRaw   = c.env?.TEST_JWT ?? c.env?.COMMERCIAL_DEV_IDENTITY;
     const identity = resolveIdentity(authHeader, devRaw);
     if (!identity) return c.json({ error: 'Non authentifié' }, 401) as Response;
-    c.set('identity', identity);
+    c.set('identity', withImpersonation(identity, c.env, impersonate));
     return await next();
   }
 
-  // DÉFAUT (fail-closed) : SSO vérifié OBLIGATOIRE. Pas de fallback non-vérifié —
-  // oublier/retirer un flag = verrouillé, jamais ouvert.
+  // DÉFAUT (fail-closed) : SSO vérifié OBLIGATOIRE. Plus AUCUN fallback non-vérifié
+  // (les tokens .dev anonymes ne sont PLUS acceptés — trou de sécu supprimé). Oublier/
+  // retirer un flag = verrouillé, jamais ouvert. L'impersonation exige un VRAI admin SSO.
   const token = bearerFrom(authHeader);
   if (!token) return c.json({ error: 'Non authentifié' }, 401) as Response;
-
-  // Démo (y compris en prod) : tokens .dev acceptés EN PLUS du SSO si ALLOW_DEV_AUTH.
-  // Les vrais access tokens restent vérifiés (un .dev ne passe jamais la vérif JWKS).
-  if (c.env?.ALLOW_DEV_AUTH === 'true' && token.endsWith('.dev')) {
-    const dev = resolveIdentity(`Bearer ${token}`);
-    if (dev) { c.set('identity', dev); return await next(); }
-  }
 
   try {
     const identity = await identityFromToken(token, c.env);
     if (!identity) return c.json({ error: 'Session invalide' }, 401) as Response;
-    c.set('identity', identity);
+    c.set('identity', withImpersonation(identity, c.env, impersonate));
     return await next();
   } catch (e) {
     // CRM indispo : 503 (et non 401) → le front ne tente PAS un refresh inutile.

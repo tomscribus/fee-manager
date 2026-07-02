@@ -9,7 +9,7 @@ import { ConditionType, ConclusionType, type Rule, type RuleSet } from '../../do
 import { snapshotOf, ruleFromSnapshot } from './rule-snapshot';
 
 const engine = new RuleEngine();
-const set: RuleSet = { id: 1, name: 's', enabled: true, dataSourceId: 1, conditions: [] };
+const set: RuleSet = { id: 1, name: 's', enabled: true, mode: 'cumulative', priority: 0, dataSourceId: 1, conditions: [] };
 
 const producer: Rule = {
   id: 42, name: 'PV', priority: 5, enabled: true, archived: false, currentVersionId: 7,
@@ -23,7 +23,7 @@ const modifier: Rule = {
   conditions: [{ type: ConditionType.FieldExists, params: { field: 'id' }, dataSourceId: null, sortOrder: 0 }],
   conclusion: { params: { kind: ConclusionType.Modifier, operation: 'multiply', value: 1.2 } },
 };
-const set2: RuleSet = { id: 2, name: 's2', enabled: true, dataSourceId: 1, conditions: [] };
+const set2: RuleSet = { id: 2, name: 's2', enabled: true, mode: 'cumulative', priority: 0, dataSourceId: 1, conditions: [] };
 // Règle à AGRÉGATION (aggregate:'sum') : si le snapshot ne capture pas `aggregate`, la
 // version rejouée retomberait sur la ligne primaire → résultat différent → test rouge.
 const summing: Rule = {

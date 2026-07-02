@@ -11,10 +11,11 @@ tsconfig = "tsconfig.worker.json"
 FRONTEND_URL = "https://payments.groupeverlaine.com,https://fees.groupeverlaine.com"
 # Auth FAIL-CLOSED : par défaut (rien à poser) = SSO vérifié OBLIGATOIRE. On ne pose
 # JAMAIS AUTH_MODE="dev" ici (ce serait accepter des tokens non vérifiés en prod).
-# Démos en prod : "true" ⇒ le worker accepte AUSSI les tokens .dev de la bannière
-# (par-dessus le SSO, qui reste vérifié). ⚠️ Permet d'impersonner n'importe quel rôle
-# (dont DAF/paiement) → à remettre à "false" + redeploy après la démo.
-ALLOW_DEV_AUTH = "true"
+# Bannière dev en prod : "true" ⇒ un VRAI admin (SSO vérifié) peut impersonner d'autres
+# rôles via le header X-Impersonate. NE contourne PAS l'auth (sans token admin vérifié =
+# aucun effet ; les tokens .dev anonymes ne sont plus acceptés). "false"/absent = pas de
+# bannière. Seule variable à basculer pour activer/désactiver.
+DEV_IMPERSONATION = "true"
 
 [dev]
 port = 3000
@@ -35,3 +36,10 @@ bucket_name = "fee-manager-invoices"
 
 [ai]
 binding = "AI"
+
+# Logs Workers persistés + requêtables (dashboard → onglet Logs) : transforme les
+# console.* en vrais logs (status, durée, erreurs) sur ~7 jours. head_sampling_rate=1
+# = 100 % des requêtes loguées.
+[observability]
+enabled = true
+head_sampling_rate = 1

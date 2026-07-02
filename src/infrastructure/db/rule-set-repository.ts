@@ -8,6 +8,8 @@ import type { RuleSet, Condition } from "../../domain/rule";
 export type CreateRuleSetInput = {
   name: string;
   enabled?: boolean;
+  mode?: "cumulative" | "exclusive";
+  priority?: number;
   dataSourceId?: number | null;
   conditions: Omit<Condition, "sortOrder">[];
 };
@@ -15,6 +17,8 @@ export type CreateRuleSetInput = {
 export type UpdateRuleSetInput = Partial<{
   name: string;
   enabled: boolean;
+  mode: "cumulative" | "exclusive";
+  priority: number;
   dataSourceId: number | null;
   conditions: Omit<Condition, "sortOrder">[];
 }>;
@@ -32,6 +36,8 @@ export class RuleSetRepository {
       .values({
         name: input.name,
         enabled: input.enabled ?? true,
+        mode: input.mode ?? "cumulative",
+        priority: input.priority ?? 0,
         dataSourceId: input.dataSourceId ?? null,
       })
       .returning();
@@ -58,13 +64,15 @@ export class RuleSetRepository {
       if (
         input.name !== undefined ||
         input.enabled !== undefined ||
+        input.mode !== undefined ||
+        input.priority !== undefined ||
         input.dataSourceId !== undefined
       ) {
         statements.push(
           tx
             .update(ruleSets)
             .set({
-              ...pickDefined(input, ['name', 'enabled', 'dataSourceId']),
+              ...pickDefined(input, ['name', 'enabled', 'mode', 'priority', 'dataSourceId']),
               updatedAt: new Date().toISOString(),
             })
             .where(eq(ruleSets.id, id)),
@@ -133,6 +141,8 @@ export class RuleSetRepository {
       id: row.id,
       name: row.name,
       enabled: row.enabled,
+      mode: row.mode,
+      priority: row.priority,
       dataSourceId: row.dataSourceId,
       conditions: row.conditions.map((c) => ({
         type: c.type,

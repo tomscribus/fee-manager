@@ -44,8 +44,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // ── Identity ──────────────────────────────────────────────────────────────
 
   router.get('/me', (c) => {
-    const { id, name, role } = c.get('identity');
-    return c.json({ id, name, role }, 200);
+    const { id, name, role, canPay, scope, canImpersonate } = c.get('identity');
+    return c.json({ id, name, role, canPay, scope, canImpersonate: !!canImpersonate }, 200);
   });
 
   // ── Current statement (non-admin only) ────────────────────────────────────
