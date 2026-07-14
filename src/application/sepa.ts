@@ -30,14 +30,20 @@ const sumEuros = (xs: number[]) => (xs.reduce((s, n) => s + Math.round(n * 100),
 // IBAN/BIC : on retire les espaces et on majuscule (la banque refuse sinon).
 const cleanIban = (s: string) => s.replace(/\s+/g, '').toUpperCase();
 
-export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[]): string {
-  const now      = new Date();
-  const stamp    = now.getTime();
-  // Suffixe aléatoire : deux exports dans la même milliseconde (ou un re-download)
-  // ne doivent pas produire le même MsgId/EndToEndId — certaines banques rejettent
-  // ou dédupliquent (donc perdent) un MsgId déjà vu.
-  const uid      = crypto.randomUUID().split('-')[0];
-  const msgId    = `FEEMGR-${stamp}-${uid}`;
+// Nouvel identifiant de lot (= MsgId du pain.001). Suffixe aléatoire : deux exports
+// dans la même milliseconde ne doivent pas produire le même MsgId — certaines banques
+// rejettent ou dédupliquent (donc perdent) un MsgId déjà vu.
+export function newSepaBatchId(): string {
+  return `FEEMGR-${Date.now()}-${crypto.randomUUID().split('-')[0]}`;
+}
+
+// `batch` est fourni par l'appelant et STOCKÉ sur les relevés à l'export (accepted →
+// paying). Le re-télécharger avec le MÊME `batch.msgId`/`batch.at` reproduit un fichier
+// équivalent (même MsgId → la banque dédupe) → pas de double-virement si le DAF a perdu
+// le fichier. Les relevés `paying` étant figés, la régénération est déterministe.
+export function buildSepaXml(debtor: SepaDebtor, payments: SepaPayment[], batch: { msgId: string; at: Date }): string {
+  const now      = batch.at;
+  const msgId    = batch.msgId;
   const created  = now.toISOString().slice(0, 19);
   const execDate = now.toISOString().slice(0, 10);
   const total    = sumEuros(payments.map(p => p.amount));   // déjà formaté « xxx.xx »

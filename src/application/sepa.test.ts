@@ -12,6 +12,7 @@ test('SEPA : accents translittérés et caractères hors charset retirés', () =
   const xml = buildSepaXml(
     { name: 'Société & Forêt', iban: iban('0'), bic: 'BICXXFRPP' },
     [{ name: 'Désiré Lécuyer', iban: iban('1'), amount: 10, remittance: 'Commission relevé 1' }],
+    { msgId: 'TEST-BATCH', at: new Date('2026-06-01T00:00:00Z') },
   );
   expect(xml).toContain('<Nm>Societe Foret</Nm>');         // débiteur : é→e, ê→e, & → espace
   expect(xml).toContain('<Nm>Desire Lecuyer</Nm>');        // créditeur
@@ -23,6 +24,7 @@ test('SEPA : ligature œ et apostrophe typographique normalisées', () => {
   const xml = buildSepaXml(
     { name: 'Cœur', iban: iban('0'), bic: 'BICXXFRPP' },
     [{ name: "L’Œuvre", iban: iban('1'), amount: 10, remittance: 'r' }],
+    { msgId: 'TEST-BATCH', at: new Date('2026-06-01T00:00:00Z') },
   );
   expect(xml).toContain('<Nm>Coeur</Nm>');
   expect(xml).toContain("<Nm>L'OEuvre</Nm>");
@@ -32,6 +34,7 @@ test('SEPA : nom capé à 70 caractères', () => {
   const xml = buildSepaXml(
     { name: 'A'.repeat(100), iban: iban('0'), bic: 'BICXXFRPP' },
     [{ name: 'B', iban: iban('1'), amount: 10, remittance: 'r' }],
+    { msgId: 'TEST-BATCH', at: new Date('2026-06-01T00:00:00Z') },
   );
   expect(xml).toContain(`<Nm>${'A'.repeat(70)}</Nm>`);
   expect(xml).not.toContain('A'.repeat(71));

@@ -13,6 +13,7 @@ test('SEPA : somme de contrôle exacte (0.1 + 0.2 = 0.30, pas de 0.30000…)', (
       { name: 'A', iban: 'FR7611111111111111111111111', amount: 0.1, remittance: 'r' },
       { name: 'B', iban: 'FR7622222222222222222222222', amount: 0.2, remittance: 'r' },
     ],
+    { msgId: 'TEST-BATCH', at: new Date('2026-06-01T00:00:00Z') },
   );
   expect(xml).toContain('<CtrlSum>0.30</CtrlSum>');
   expect(xml).not.toContain('0.30000');

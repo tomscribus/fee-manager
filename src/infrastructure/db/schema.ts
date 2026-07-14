@@ -172,7 +172,8 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // validated : validé par l'admin → devient visible du commercial
   // contested : refusé par le commercial (avec disputeComment) → renvoyable à validated par l'admin
   // accepted  : accepté par le commercial (accord explicite)
-  // paid       : payé par l'admin (exige une facture)
+  // paying     : fichier SEPA généré et envoyé à la banque (en attente de confirmation) — DAF
+  // paid       : virement confirmé par le DAF (exige une facture)
   status: text("status")
     .$type<StatementStatus>()
     .notNull()
@@ -180,6 +181,11 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // Motif de refus saisi par le commercial (posé en contested, effacé à la revalidation).
   disputeComment: text("dispute_comment"),
   invoicePath: text("invoice_path"),
+  // Lot SEPA : identifiant (= MsgId du pain.001) et horodatage posés quand le DAF exporte
+  // le fichier (accepted → paying). Permet de re-télécharger LE MÊME lot (même MsgId → la
+  // banque dédupe) au lieu d'en générer un nouveau, et de tracer l'envoi. Effacés au revert.
+  sepaBatchId: text("sepa_batch_id"),
+  sepaAt: text("sepa_at"),
   // Statut TVA FIGÉ au dépôt de la facture (null = pas encore figé → on lit le live
   // billing_info). Une fois la facture déposée, le paiement DOIT suivre ce snapshot
   // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
