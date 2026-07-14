@@ -95,6 +95,8 @@ export class StatementRepository {
           disputeComment: commissionStatements.disputeComment,
           invoicePath:    commissionStatements.invoicePath,
           vatEligible:    commissionStatements.vatEligible,
+          sepaBatchId:    commissionStatements.sepaBatchId,
+          sepaAt:         commissionStatements.sepaAt,
           total:          commissionStatements.total,
           createdAt:      commissionStatements.createdAt,
           itemCount:      sql<number>`count(${feeItems.id})`.as('item_count'),
@@ -303,6 +305,31 @@ export class StatementRepository {
       .update(commissionStatements)
       .set(fields)
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, from)))
+      .returning({ id: commissionStatements.id });
+    return rows.length > 0;
+  }
+
+  // Export SEPA : bascule ATOMIQUEMENT les relevés `accepted` du lot → `paying` en
+  // stampant le lot (MsgId + horodatage). Ne touche QUE les `accepted` → un relevé déjà
+  // `paying`/`paid` n'est jamais ré-exporté (garde-fou double-virement). Retourne les ids
+  // réellement basculés (= ceux qui iront dans le fichier).
+  async markPaying(ids: number[], batchId: string, at: string): Promise<number[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db
+      .update(commissionStatements)
+      .set({ status: 'paying', sepaBatchId: batchId, sepaAt: at })
+      .where(and(inArray(commissionStatements.id, ids), eq(commissionStatements.status, 'accepted')))
+      .returning({ id: commissionStatements.id });
+    return rows.map(r => r.id);
+  }
+
+  // Annuler l'envoi (lot rejeté par la banque) : `paying` → `accepted`, on efface le lot
+  // → ré-export propre. Conditionnel sur `paying` (ne défait pas un relevé déjà payé).
+  async revertPaying(id: number): Promise<boolean> {
+    const rows = await this.db
+      .update(commissionStatements)
+      .set({ status: 'accepted', sepaBatchId: null, sepaAt: null })
+      .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'paying')))
       .returning({ id: commissionStatements.id });
     return rows.length > 0;
   }

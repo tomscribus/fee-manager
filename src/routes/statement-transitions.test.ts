@@ -1,7 +1,7 @@
 // Fige les TRANSITIONS de statut (actions du commercial + enum admin) avant de
 // brancher la machine d'états centralisée (canTransition / ADMIN_SETTABLE).
 import { test, expect } from 'bun:test';
-import { commissionStatements } from '../infrastructure/db/schema';
+import { commissionStatements, billingInfo } from '../infrastructure/db/schema';
 import type { StatementStatus } from '../domain/statement-status';
 import { makeApp, req, body, COMMERCIAL, ADMIN } from '../test-helpers/harness';
 
@@ -11,7 +11,7 @@ async function seed(status: StatementStatus, extra: Record<string, unknown> = {}
   const [s] = await db.insert(commissionStatements).values(
     { commercialId: 42, commercialName: 'C', idAffiliate: 0, status, total: 100, ...extra },
   ).returning();
-  return { app, id: s.id };
+  return { app, id: s.id, db };
 }
 
 test('accept : refusé si pas validé (generated → 400)', async () => {
@@ -24,8 +24,10 @@ test('accept : refusé si pas de facture (validated sans facture → 400)', asyn
   expect((await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL)).status).toBe(400);
 });
 
-test('accept : OK si validé + facture (→ 200)', async () => {
-  const { app, id } = await seed('validated', { invoicePath: 'x.pdf' });
+test('accept : OK si validé + facture + IBAN/BIC (→ 200)', async () => {
+  const { app, id, db } = await seed('validated', { invoicePath: 'x.pdf' });
+  // L'accept exige des coordonnées bancaires complètes (virement SEPA).
+  await db.insert(billingInfo).values({ crmuserId: 42, iban: 'FR7600000000000000000000000', bic: 'BICXXFRPP' });
   expect((await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL)).status).toBe(200);
 });
 

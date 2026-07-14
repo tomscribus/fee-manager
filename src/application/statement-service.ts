@@ -192,6 +192,8 @@ export class StatementService {
   transition(id: number, from: StatementStatus, to: StatementStatus) {
     return this.statementRepo.transition(id, from, to);
   }
+  markPaying(ids: number[], batchId: string, at: string) { return this.statementRepo.markPaying(ids, batchId, at); }
+  revertPaying(id: number)                      { return this.statementRepo.revertPaying(id); }
   refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
   updateInvoicePath(id: number, path: string, vatEligible?: boolean) { return this.statementRepo.updateInvoicePath(id, path, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
