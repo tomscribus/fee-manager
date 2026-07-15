@@ -1,14 +1,16 @@
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 
-// Périmètre de gestion d'un admin : 'all' (DAF/admin), 'affiliate' (manager
-// affilié → ne voit que les relevés affiliés), 'internal' (manager interne).
-export type Scope = 'all' | 'affiliate' | 'internal';
+// Périmètre de gestion d'un admin :
+//  - 'all'      : DAF / admin → tout
+//  - 'managed'  : manager scopé par SES crmusers gérés (iso_crmusers_managers) — le modèle courant
+//  - 'affiliate'/'internal' : LEGACY (managers affilié/interne, filtre par population id_affiliate)
+export type Scope = 'all' | 'managed' | 'affiliate' | 'internal';
 
-// Un relevé (par son id_affiliate : 0 = interne, >0 = affilié) est-il dans le
-// périmètre donné ? Source unique (routes statements ET payments).
+// LEGACY : un relevé (par son id_affiliate : 0 = interne, >0 = affilié) est-il dans le
+// périmètre population donné ? Conservé pour les managers affilié/interne existants.
 export function inScope(scope: Scope, idAffiliate: number): boolean {
-  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : idAffiliate === 0);
+  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : scope === 'internal' ? idAffiliate === 0 : false);
 }
 
 export type Identity = {
@@ -16,15 +18,25 @@ export type Identity = {
   name:   string;
   role:   string;
   canPay: boolean;   // rôle DAF : seul habilité à déclencher les paiements (SoD)
-  scope:  Scope;     // périmètre de gestion (population affilié/interne)
+  scope:  Scope;     // périmètre de gestion
+  managedCrmusers?: number[];   // scope 'managed' : les crmusers que ce manager gère (via /identity)
   claims: Record<string, unknown>;
   canImpersonate?: boolean;   // vrai admin + DEV_IMPERSONATION (ou local) → bannière d'impersonation
 };
 
+// Un manager peut-il agir sur ce relevé (par son crmuser ASSIGNÉ + sa population) ?
+//   admin/DAF → tout ; 'managed' → uniquement ses crmusers gérés ; affilié/interne → LEGACY population.
+export function canManage(identity: Identity, s: { commercialId: number; idAffiliate: number }): boolean {
+  if (identity.scope === 'all') return true;
+  if (identity.scope === 'managed') return (identity.managedCrmusers ?? []).includes(s.commercialId);
+  return inScope(identity.scope, s.idAffiliate);
+}
+
 // Rôles IdP donnant accès admin à fee-manager (+ leur périmètre).
-const ADMIN_ROLES = ['admin', 'DAF', 'manager-affilie', 'manager-interne'];
+const ADMIN_ROLES = ['admin', 'DAF', 'manager', 'manager-affilie', 'manager-interne'];
 function scopeFromRoles(roles: string[]): Scope {
   if (roles.includes('admin') || roles.includes('DAF')) return 'all';
+  if (roles.includes('manager')) return 'managed';   // scopé par iso_crmusers_managers
   if (roles.includes('manager-affilie')) return 'affiliate';
   if (roles.includes('manager-interne')) return 'internal';
   return 'all';
@@ -70,16 +82,21 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   }
 }
 
+const SCOPES: Scope[] = ['all', 'managed', 'affiliate', 'internal'];
 function claimsToIdentity(claims: Record<string, unknown>): Identity | null {
   const id = Number(claims['crmuser_id'] ?? claims['id'] ?? 0);
   if (!id) return null;
   const roles = Array.isArray(claims['roles']) ? (claims['roles'] as unknown[]).map(String) : [];
+  const scope = SCOPES.includes(claims['scope'] as Scope) ? claims['scope'] as Scope : scopeFromRoles(roles);
   return {
     id,
     name:   String(claims['name'] ?? claims['user_name'] ?? `User ${id}`),
     role:   String(claims['role'] ?? 'commercial'),
     canPay: claims['canPay'] === true || roles.includes('DAF'),
-    scope:  (claims['scope'] === 'affiliate' || claims['scope'] === 'internal') ? claims['scope'] : scopeFromRoles(roles),
+    scope,
+    managedCrmusers: scope === 'managed'
+      ? (Array.isArray(claims['managed_crmusers']) ? (claims['managed_crmusers'] as unknown[]).map(Number) : [])
+      : undefined,
     claims,
   };
 }
@@ -153,7 +170,7 @@ async function verifyAccessToken(token: string, crmBaseUrl: string): Promise<Rec
 
 // Résolution crmuser_id + id_affiliate via `/identity` du CRM (auto-scopé : renvoie
 // l'identité DU PORTEUR du token). Le CRM est la source de vérité (email→iso_crmusers).
-type CrmIdentity = { id_crmuser: number; user_name: string; id_affiliate: number; roles?: string[] };
+type CrmIdentity = { id_crmuser: number; user_name: string; id_affiliate: number; roles?: string[]; managed_crmusers?: number[] };
 
 // Cache par-isolate de la résolution `/identity`, keyé par token (comme le cache
 // JWKS). Sinon le CRM est appelé à CHAQUE requête → latence + dépendance dure (un
@@ -216,11 +233,16 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
 
   const ci = crm.identity;
   if (ci && ci.id_crmuser) {
+    // Scope 'managed' (rôle manager) : liste des crmusers gérés fournie par /identity.
+    // Fail-closed : un manager sans liste ne gère PERSONNE (jamais 'tout' par défaut).
+    const managedCrmusers = scope === 'managed'
+      ? (Array.isArray(ci.managed_crmusers) ? ci.managed_crmusers.map(Number) : [])
+      : undefined;
     return {
       id:     ci.id_crmuser,
       name:   ci.user_name || email || `User ${ci.id_crmuser}`,
       role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
-      canPay, scope,
+      canPay, scope, managedCrmusers,
       claims: { ...claims, crmuser_id: ci.id_crmuser, id_affiliate: ci.id_affiliate, roles },
     };
   }

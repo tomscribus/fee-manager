@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import type { StatementService } from '../application/statement-service';
-import type { HonoEnv } from '../middleware/auth';
+import { canManage, type HonoEnv } from '../middleware/auth';
 import { requireAdmin } from '../middleware/guards';
 
 // Le grand livre des commissions — ADMIN UNIQUEMENT. Jamais exposé au commercial
@@ -23,10 +23,9 @@ export function commissionsRouter(service: StatementService) {
       from: from || undefined,
       to:   to   || undefined,
     });
-    // Périmètre manager : 'affiliate' → affiliés (id_affiliate>0), 'internal' → internes.
-    const { scope } = c.get('identity');
-    const scoped = scope === 'all' ? rows
-      : rows.filter(r => scope === 'affiliate' ? r.idAffiliate > 0 : r.idAffiliate === 0);
+    // Périmètre manager : ne garde que les lignes des crmusers qu'il gère (ou sa population legacy).
+    const identity = c.get('identity');
+    const scoped = rows.filter(r => canManage(identity, r));
     return c.json(scoped, 200);
   });
 
@@ -37,9 +36,13 @@ export function commissionsRouter(service: StatementService) {
     '/live',
     zValidator('query', z.object({ crmuser_id: z.coerce.number() })),
     async (c) => {
-      if (c.get('identity').scope !== 'all')
-        return c.json({ error: 'Aperçu live réservé au périmètre global' }, 403);
+      const identity = c.get('identity');
       const { crmuser_id } = c.req.valid('query');
+      // Global (DAF) OU manager pour SES crmusers gérés. Legacy affilié/interne : on ne peut
+      // pas vérifier la population de la cible sans appel CRM → refusé (comme avant).
+      const allowed = identity.scope === 'all'
+        || (identity.scope === 'managed' && (identity.managedCrmusers ?? []).includes(crmuser_id));
+      if (!allowed) return c.json({ error: 'Aperçu live hors périmètre' }, 403);
       return c.json(await service.pendingCommissions(crmuser_id), 200);
     },
   );

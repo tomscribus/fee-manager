@@ -5,7 +5,7 @@ import type { OcrResult, Expected } from '../application/ocr-service';
 import type { StatementService } from '../application/statement-service';
 import { estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
-import { inScope, type HonoEnv } from '../middleware/auth';
+import { canManage, type HonoEnv } from '../middleware/auth';
 import { requireAdmin, requireCommercial, FORBIDDEN } from '../middleware/guards';
 import { canTransition, isEditable, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
 import type { CrmClient } from '../infrastructure/crm-client';
@@ -35,7 +35,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     const statement = await service.findById(Number(c.req.param('id')));
     if (!statement) return c.json({ error: 'Not found' }, 404);
     const me = c.get('identity');
-    const ok = me.role === 'admin' ? inScope(me.scope, statement.idAffiliate) : statement.commercialId === me.id;
+    const ok = me.role === 'admin' ? canManage(me, statement) : statement.commercialId === me.id;
     if (!ok) return c.json(FORBIDDEN, 403);
     c.set('statement', statement);
     await next();
@@ -44,8 +44,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // ── Identity ──────────────────────────────────────────────────────────────
 
   router.get('/me', (c) => {
-    const { id, name, role, canPay, scope, canImpersonate } = c.get('identity');
-    return c.json({ id, name, role, canPay, scope, canImpersonate: !!canImpersonate }, 200);
+    const { id, name, role, canPay, scope, managedCrmusers, canImpersonate } = c.get('identity');
+    return c.json({ id, name, role, canPay, scope, managedCrmusers, canImpersonate: !!canImpersonate }, 200);
   });
 
   // ── Current statement (non-admin only) ────────────────────────────────────
@@ -77,8 +77,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     const identity = c.get('identity');
     if (identity.role !== 'admin') return c.json(await service.findByUser(identity.id), 200);
     const all = await service.findAll();
-    // Un manager ne voit que les relevés de SON périmètre (affilié / interne).
-    return c.json(all.filter(s => inScope(identity.scope, s.idAffiliate)), 200);
+    // Un manager ne voit que les relevés de SON périmètre (ses crmusers gérés).
+    return c.json(all.filter(s => canManage(identity, s)), 200);
   });
 
   // Admin (re)génère le relevé d'une personne. Feed unifié clé sur crmuser_id :
@@ -93,7 +93,7 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     requireAdmin,
     async (c) => {
       const { crmuser_id, name, id_affiliate = 0 } = c.req.valid('json');
-      if (!inScope(c.get('identity').scope, id_affiliate)) return c.json(FORBIDDEN, 403);
+      if (!canManage(c.get('identity'), { commercialId: crmuser_id, idAffiliate: id_affiliate })) return c.json(FORBIDDEN, 403);
       const st = await service.generateForPerson(crmuser_id, name, id_affiliate);
       // null = aucune commission → pas de relevé créé (skip).
       return c.json(st, st ? 201 : 200);
@@ -104,12 +104,16 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // n'itère que sur eux au lieu des ~581.
   router.get('/candidates', requireAdmin, async (c) => {
     const now = Date.now();
-    if (candidatesCache && now - candidatesCache.at < CANDIDATES_TTL_MS) {
-      return c.json({ data: candidatesCache.data }, 200);
+    if (!candidatesCache || now - candidatesCache.at >= CANDIDATES_TTL_MS) {
+      const json = await crm.get<{ data?: number[] }>('/estimates/installed-crmusers');
+      candidatesCache = { at: now, data: json.data ?? [] };
     }
-    const json = await crm.get<{ data?: number[] }>('/estimates/installed-crmusers');
-    const data = json.data ?? [];
-    candidatesCache = { at: now, data };
+    // On CACHE la liste complète (partagée), et on la SCOPE par requête : un manager ne
+    // reçoit que ses crmusers gérés (la génération est de toute façon re-gardée serveur).
+    const identity = c.get('identity');
+    const data = identity.scope === 'managed'
+      ? candidatesCache.data.filter(id => (identity.managedCrmusers ?? []).includes(id))
+      : candidatesCache.data;
     return c.json({ data }, 200);
   });
 
@@ -125,9 +129,9 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     })),
     requireAdmin,
     async (c) => {
-      const scope = c.get('identity').scope;
+      const identity = c.get('identity');
       // On ne génère que les gens du périmètre du manager (silencieusement filtré).
-      const people = c.req.valid('json').people.filter(p => inScope(scope, p.id_affiliate ?? 0));
+      const people = c.req.valid('json').people.filter(p => canManage(identity, { commercialId: p.crmuser_id, idAffiliate: p.id_affiliate ?? 0 }));
       const tally = await service.generateBatch(people.map(p => ({ crmuserId: p.crmuser_id, name: p.name, idAffiliate: p.id_affiliate ?? 0 })));
       return c.json(tally, 200);
     },
