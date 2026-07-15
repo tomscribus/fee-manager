@@ -40,7 +40,10 @@ function parseAmount(s: string): number | null {
 // Tous les montants (xxx,dd) présents dans un fragment de texte.
 function amountsIn(line: string): number[] {
   const out: number[] = [];
-  const re = /(\d+(?:[ \u00a0\u202f]\d{3})*[.,]\d{2})/g;
+  // S\u00e9parateur de milliers = espace SEULEMENT si 1er groupe de 1-3 chiffres (vrai \u00ab 1 300,00 \u00bb),
+  // sinon `\d+`. `(?<!\d)` = ne pas d\u00e9marrer au milieu d'un nombre. Sans \u00e7a \u00ab 2026 700,00 \u00bb
+  // (ann\u00e9e coll\u00e9e au montant, cf. toMarkdown prod, s\u00e9par\u00e9s d'UN espace) \u2192 lu 2 026 700, le 700 perdu.
+  const re = /(?<!\d)((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)[.,]\d{2})/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(line)) !== null) {
     const n = parseAmount(m[1]);

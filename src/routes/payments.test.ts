@@ -101,20 +101,20 @@ test('mark-paid : réservé au DAF (admin non-DAF → 403)', async () => {
   expect((await req(app, 'POST', '/api/payments/mark-paid', admin, { statementIds: [id] })).status).toBe(403);
 });
 
-test('revert : paying → accepted (efface le lot) — banque a rejeté', async () => {
+test('revert : paying → approved (efface le lot) — banque a rejeté', async () => {
   const { app, db } = makeApp();
   const id = await seedPaying(db);
   const b = await body<Revert>(await req(app, 'POST', '/api/payments/revert', DAF, { statementIds: [id] }));
   expect(b.reverted).toBe(1);
   const [row] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, id));
-  expect(row.status).toBe('accepted');
+  expect(row.status).toBe('approved');   // re-export depuis 'approved' (validé DAF + facture)
   expect(row.sepaBatchId).toBeNull();
 });
 
-test('pending : accepted → toExport, paying → sending (total <= 0 exclu)', async () => {
+test('pending : approved → toExport, paying → sending (total <= 0 exclu)', async () => {
   const { app, db } = makeApp();
-  const acc  = await seedPaying(db, { status: 'accepted', sepaBatchId: null, sepaAt: null, total: 100 });
-  const neg  = await seedPaying(db, { status: 'accepted', sepaBatchId: null, sepaAt: null, total: -50 });
+  const acc  = await seedPaying(db, { status: 'approved', sepaBatchId: null, sepaAt: null, total: 100 });
+  const neg  = await seedPaying(db, { status: 'approved', sepaBatchId: null, sepaAt: null, total: -50 });
   const pay  = await seedPaying(db, { total: 100 });
   const b = await body<Pending>(await req(app, 'GET', '/api/payments/pending', DAF));
   const toExport = b.toExport.map(r => r.id);

@@ -169,6 +169,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       const loaded = c.get('statement')!;
       const status = c.req.valid('json').status;
 
+      // Un relevé CONTESTÉ se revalide via /revalidate (qui route selon l'origine du refus :
+      // commercial → validated, DAF → accepted). Interdit ici pour ne pas court-circuiter ce
+      // routage (sinon un manager pourrait renvoyer un refus DAF au commercial par erreur).
+      if (loaded.status === 'contested')
+        return c.json({ error: "Un relevé contesté se revalide via /revalidate" }, 400);
+
       // La machine d'états est la source de vérité : l'admin ne peut suivre que les
       // transitions autorisées. Le paiement (→ 'paid') n'est PAS posable ici : il est
       // réservé au DAF via /payments/mark-paid (SoD + facture conforme exigée là-bas).
@@ -182,14 +188,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   );
 
   // Commercial accepts their VALIDATED statement (explicit agreement → accepted).
+  // SANS facture : la facture se dépose PLUS TARD (sur 'approved', après le 2e contrôle du
+  // DAF) pour n'être émise — définitive — qu'une fois tout figé. Seul l'IBAN/BIC est exigé ici.
   router.patch('/:id/accept', requireCommercial, loadStatement, async (c) => {
     const loaded = c.get('statement')!;
-    if (!canTransition(loaded.status, 'accepted'))
+    if (loaded.status !== 'validated')
       return c.json({ error: 'Seul un relevé validé peut être accepté' }, 400);
-    // L'acceptation vaut accord de facturation : une facture conforme doit avoir
-    // été déposée au préalable (invoicePath n'est posé qu'après contrôle OCR).
-    if (!loaded.invoicePath)
-      return c.json({ error: 'Une facture conforme doit être déposée avant d\'accepter le relevé' }, 400);
     // IBAN + BIC obligatoires : sans coordonnées bancaires complètes, le commercial ne
     // peut pas être payé par virement SEPA → on bloque l'acceptation.
     const billing = await billingRepo.findByCrmuser(loaded.commercialId);
@@ -198,8 +202,8 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json(await service.updateStatus(loaded.id, 'accepted'), 200);
   });
 
-  // Commercial refuses their VALIDATED statement with a reason → contested.
-  // The admin can then address it and send it back to validated.
+  // Commercial refuses their VALIDATED statement with a reason → contested[commercial].
+  // Le manager le revalide ensuite (→ validated, le commercial re-accepte).
   router.patch(
     '/:id/refuse',
     zValidator('json', z.object({ comment: z.string().min(1) })),
@@ -207,9 +211,50 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     loadStatement,
     async (c) => {
       const loaded = c.get('statement')!;
-      if (!canTransition(loaded.status, 'contested'))
+      if (loaded.status !== 'validated')
         return c.json({ error: 'Seul un relevé validé peut être refusé' }, 400);
-      return c.json(await service.refuse(loaded.id, c.req.valid('json').comment), 200);
+      const ok = await service.refuse(loaded.id, c.req.valid('json').comment, 'commercial', 'validated');
+      if (!ok) return c.json({ error: 'Transition impossible' }, 409);
+      return c.json(await service.findById(loaded.id), 200);
+    },
+  );
+
+  // Manager revalide un relevé contesté → route selon l'ORIGINE : refus commercial →
+  // 'validated' (re-accept) ; refus DAF → 'accepted' DIRECT (commercial non re-sollicité).
+  router.patch('/:id/revalidate', requireAdmin, loadStatement, async (c) => {
+    const loaded = c.get('statement')!;
+    if (loaded.status !== 'contested')
+      return c.json({ error: 'Seul un relevé contesté peut être revalidé' }, 400);
+    const updated = await service.revalidate(loaded.id);
+    if (!updated) return c.json({ error: 'Transition impossible' }, 409);
+    return c.json(updated, 200);
+  });
+
+  // ── 2e contrôle DAF (accepted → approved | contested[daf]) ────────────────────
+  // Réservé au DAF (canPay, SoD). GO → approved (le commercial dépose alors sa facture) ;
+  // NO-GO → contested[daf] (un manager corrige puis revalide vers 'accepted', sans le commercial).
+  router.patch('/:id/approve', requireAdmin, loadStatement, async (c) => {
+    if (!c.get('identity').canPay) return c.json({ error: 'Réservé au rôle DAF' }, 403);
+    const loaded = c.get('statement')!;
+    if (loaded.status !== 'accepted')
+      return c.json({ error: 'Seul un relevé accepté peut être validé au 2e contrôle' }, 400);
+    if (!(await service.approve(loaded.id))) return c.json({ error: 'Transition impossible' }, 409);
+    return c.json(await service.findById(loaded.id), 200);
+  });
+
+  router.patch(
+    '/:id/daf-refuse',
+    zValidator('json', z.object({ comment: z.string().min(1) })),
+    requireAdmin,
+    loadStatement,
+    async (c) => {
+      if (!c.get('identity').canPay) return c.json({ error: 'Réservé au rôle DAF' }, 403);
+      const loaded = c.get('statement')!;
+      if (loaded.status !== 'accepted')
+        return c.json({ error: 'Seul un relevé accepté peut être refusé au 2e contrôle' }, 400);
+      if (!(await service.refuse(loaded.id, c.req.valid('json').comment, 'daf', 'accepted')))
+        return c.json({ error: 'Transition impossible' }, 409);
+      return c.json(await service.findById(loaded.id), 200);
     },
   );
 
@@ -266,12 +311,15 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // ── Invoice ──────────────────────────────────────────────────────────────
 
   // Sert le fichier facture stocké (admin ou propriétaire du relevé).
+  // ?pending=1 : sert le fichier RECALÉ en attente de contrôle DAF (pour qu'il le consulte
+  // avant de débloquer), sinon la facture officielle déposée.
   router.get('/:id/invoice', loadStatement, async (c) => {
     const loaded = c.get('statement')!;
-    if (!loaded.invoicePath) return c.json({ error: 'Aucune facture déposée' }, 404);
-    const file = await invoiceBackend.retrieve(loaded.invoicePath);
+    const path = c.req.query('pending') === '1' ? loaded.pendingInvoicePath : loaded.invoicePath;
+    if (!path) return c.json({ error: 'Aucune facture déposée' }, 404);
+    const file = await invoiceBackend.retrieve(path);
     if (!file) return c.json({ error: 'Fichier introuvable' }, 404);
-    const name = loaded.invoicePath.split('/').pop() ?? 'facture.pdf';
+    const name = path.split('/').pop() ?? 'facture.pdf';
     return c.body(file.stream, 200, {
       'Content-Type':        file.contentType,
       'Content-Disposition': `inline; filename="${name}"`,
@@ -281,12 +329,11 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
   // Upload de la facture (non-admin only).
   router.post('/:id/invoice', requireCommercial, loadStatement, async (c) => {
     const loaded = c.get('statement')!;
-    // UNIQUEMENT sur un relevé `validated` : une fois `accepted`, la facture OCR-vérifiée
-    // est FIGÉE — autoriser un re-upload permettrait de la remplacer (et de re-figer
-    // vatEligible HT↔TTC) après coup, donc de changer le montant payé. L'acceptation exige
-    // déjà une facture (cf. /accept), donc le dépôt a forcément lieu pendant `validated`.
-    if (loaded.status !== 'validated')
-      return c.json({ error: "La facture ne peut être déposée que sur un relevé validé (figée après acceptation)" }, 400);
+    // UNIQUEMENT sur un relevé `approved` : la facture est DÉFINITIVE et ne se dépose donc
+    // qu'APRÈS le 2e contrôle du DAF (tout est figé). Une fois exportée (paying), plus de
+    // re-upload possible — sinon on pourrait remplacer la facture / re-figer vatEligible.
+    if (loaded.status !== 'approved')
+      return c.json({ error: "La facture ne peut être déposée qu'après la validation du DAF (relevé « approuvé »)" }, 400);
 
     const formData = await c.req.formData();
     const file = formData.get('file');
@@ -306,6 +353,10 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     };
     const ocr = await invoiceBackend.analyze(storedPath, expected);
     if (!ocr.match) {
+      // Facture recalée : on GARE le fichier (au lieu de le jeter) + le diff OCR, pour que le
+      // DAF puisse la débloquer manuellement (bypass OCR) si elle est en réalité correcte. Le
+      // commercial voit le MÊME 422 + diff qu'avant — son parcours est inchangé.
+      await service.setPendingInvoice(loaded.id, storedPath, ocr);
       return c.json({ error: 'Facture non conforme', ocr }, 422);
     }
 
@@ -314,6 +365,29 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     const updated = await service.updateInvoicePath(loaded.id, storedPath, vatEligible);
     return c.json({ ...updated, ocr }, 200);
   });
+
+  // DAF débloque une facture recalée par l'OCR (bypass) : promeut le fichier garé en facture
+  // officielle. Réservé au DAF (canPay, SoD comme les paiements) ; motif obligatoire → tracé
+  // en audit par auditMiddleware (acteur + payload). Le statut TVA est figé comme un dépôt normal.
+  router.post(
+    '/:id/invoice/force-validate',
+    zValidator('json', z.object({ reason: z.string().min(1) })),
+    requireAdmin,
+    loadStatement,
+    async (c) => {
+      if (!c.get('identity').canPay) return c.json({ error: 'Réservé au rôle DAF' }, 403);
+      const loaded = c.get('statement')!;
+      if (loaded.status !== 'approved')
+        return c.json({ error: 'La facture ne peut être débloquée que sur un relevé approuvé (après validation DAF)' }, 400);
+      if (!loaded.pendingInvoicePath)
+        return c.json({ error: 'Aucune facture en attente de contrôle sur ce relevé' }, 400);
+      const billing = await billingRepo.findByCrmuser(loaded.commercialId);
+      const vatEligible = billing?.vatEligible ?? true;
+      const updated = await service.forceValidateInvoice(loaded.id, vatEligible);
+      if (!updated) return c.json({ error: 'Not found' }, 404);
+      return c.json(updated, 200);
+    },
+  );
 
   return router;
 }
