@@ -16,6 +16,7 @@ import { rulesRouter } from './routes/rules';
 import { ruleSetsRouter } from './routes/rule-sets';
 import { commissionsRouter } from './routes/commissions';
 import { commerciauxRouter } from './routes/commerciaux';
+import { managersRouter } from './routes/managers';
 import { statementsRouter, type InvoiceBackend } from './routes/statements';
 import { dataSourcesRouter } from './routes/datasources';
 import { auditRouter } from './routes/audit';
@@ -76,6 +77,7 @@ export function buildApp({ db, crm, invoiceBackend, corsOrigins, company }: AppD
   app.route('/api/rules',        rulesRouter(ruleRepo));
   app.route('/api/rule-sets',    ruleSetsRouter(ruleSetRepo));
   app.route('/api/commerciaux',  commerciauxRouter(crm));
+  app.route('/api/managers',     managersRouter(crm));
   app.route('/api/statements',   statementsRouter(statementSvc, crm, invoiceBackend, billingRepo));
   app.route('/api/commissions',  commissionsRouter(statementSvc));
   app.route('/api/data-sources', dataSourcesRouter(dataSourceRepo, introspection));

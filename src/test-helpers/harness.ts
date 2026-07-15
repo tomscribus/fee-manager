@@ -61,6 +61,8 @@ export const ADMIN      = tok({ crmuser_id: 1, name: 'Admin',      role: 'admin'
 export const DAF        = tok({ crmuser_id: 1, name: 'DAF',        role: 'admin', scope: 'all',      roles: ['DAF'], canPay: true });
 export const MGR_AFF    = tok({ crmuser_id: 1, name: 'MgrAff',     role: 'admin', scope: 'affiliate', roles: ['manager-affilie'] });
 export const MGR_INT    = tok({ crmuser_id: 1, name: 'MgrInt',     role: 'admin', scope: 'internal',  roles: ['manager-interne'] });
+// Manager « nouveau modèle » : scopé par ses crmusers gérés (iso_crmusers_managers). Gère le 42.
+export const MGR        = tok({ crmuser_id: 1, name: 'Mgr',        role: 'admin', scope: 'managed',   roles: ['manager'], managed_crmusers: [42] });
 export const COMMERCIAL = tok({ crmuser_id: 42, name: 'Commercial', role: 'commercial', scope: 'all', roles: [] });
 
 export function makeApp(over?: Partial<AppDeps>): { app: ReturnType<typeof buildApp>; db: Db } {
