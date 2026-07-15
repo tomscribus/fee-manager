@@ -43,6 +43,16 @@ test('total HT faux → non conforme (garde contre lignes en trop)', () => {
   expect(analyzeText(text, { totalHt: 500, lines: [{ label: 'A', amountHt: 500 }] }).match).toBe(false);
 });
 
+// Régression : en prod toMarkdown colle l'année de la date au montant, séparés d'UN espace
+// (« …08 juil. 2026 700,00 € »). Le parseur ne doit PAS lire « 2026 700,00 » = 2 026 700 mais 700.
+test('toMarkdown : année collée au montant (« 2026 700,00 ») → ligne trouvée', () => {
+  const text = inv([
+    'Gilles ESTIOT Client #354955 Devis 374491 Réf. D374491 29 juin 2026 08 juil. 2026 700,00 €',
+    ...totals(700),
+  ]);
+  expect(analyzeText(text, { totalHt: 700, lines: [{ label: 'Devis 374491', amountHt: 700 }] }).match).toBe(true);
+});
+
 // Assujetti : la facture peut détailler ses lignes en TTC (ligne × 1,2) — ne doit PAS
 // être faussement rejetée (le HT n'apparaît alors nulle part en détail).
 test('assujetti : facture détaillée en TTC (ligne × 1,2) → conforme', () => {

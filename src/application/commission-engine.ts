@@ -75,3 +75,48 @@ export function operationCategories(estimate: RuleRecord): string[] {
   const lines = Array.isArray(estimate['lines']) ? (estimate['lines'] as RuleRecord[]) : [];
   return [...new Set(lines.map(l => l['operation_category'] as string | undefined).filter((c): c is string => !!c))];
 }
+
+// « Marque » → Titre : OFFRE GROUPE VERLAINE → Offre Groupe Verlaine ; ATLANTIC → Atlantic.
+function titleCase(s: string): string {
+  return s.toLowerCase().replace(/(^|[\s\-·])(\p{L})/gu, (_, sep, c) => sep + c.toUpperCase());
+}
+
+// Puissance lisible extraite d'un libellé matériel : « TRI SPLIT- 6,7 KW » → « 6,7 KW » ;
+// « Batterie de stockage 5KW Marstek » → « 5 KW » ; « …7kWc… » → « 7 kWc ». '' si rien.
+function extractPower(s: string): string {
+  const m = s.match(/(\d+(?:[.,]\d+)?)\s*(kwc|kw)\b/i);
+  if (!m) return '';
+  return `${m[1]} ${m[2].toLowerCase() === 'kwc' ? 'kWc' : 'KW'}`;
+}
+
+// Libellé lisible d'un devis : « Catégorie · Offre · Puissance » (ex. « PV · Offre Groupe
+// Verlaine · 7 kWc »), avec dégradation propre quand une brique manque. Remplace le n° de
+// devis dans l'appel à facture / le relevé (le n° reste visible via dealProjectId).
+export function estimateLabel(estimate: RuleRecord): string {
+  const category = operationCategories(estimate)[0] ?? '';   // PV / PAC / ITE
+  const lines = Array.isArray(estimate['lines']) ? (estimate['lines'] as RuleRecord[]) : [];
+
+  // Ligne « offre » = ligne PRODUIT principale : on écarte remise / consuel / raccordement /
+  // forfait pose / ligne libre / vide.
+  const isNoise = (name: string) => !name || name === '.' || /remise|consuel|raccordement|forfait\s*pose|ligne\s*libre|acompte/i.test(name);
+  const products = lines.filter(l => !isNoise(String(l['material_name'] ?? '').trim()));
+  // Priorité à une ligne portant une marque/offre, sinon la 1re ligne produit.
+  const main = products.find(l => String(l['material_brand'] ?? '').trim() !== '') ?? products[0];
+
+  const brand   = String(main?.['material_brand'] ?? '').trim();
+  const matName = String(main?.['material_name'] ?? '').trim();
+  const kwc     = Number(main?.['power_kwc'] ?? 0);
+
+  let offer: string, power: string;
+  if (brand) {
+    // Marque connue → « Offre … » + puissance séparée (power_kwc en PV, sinon dans le matériel).
+    offer = titleCase(brand);
+    power = kwc > 0 ? `${kwc} kWc` : extractPower(matName);
+  } else {
+    // Pas de marque → on reprend le libellé matériel (tronqué) ; la puissance y figure déjà.
+    offer = matName.length > 45 ? matName.slice(0, 44).trimEnd() + '…' : matName;
+    power = kwc > 0 ? `${kwc} kWc` : '';
+  }
+
+  return [category, offer, power].filter(Boolean).join(' · ');
+}

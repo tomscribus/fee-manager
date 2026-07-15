@@ -1,6 +1,6 @@
 import type { StatementRepository, StatementWithItems, FeeItemInput, StatementStatus } from '../infrastructure/db/statement-repository';
 import type { DataSourceRepository } from '../infrastructure/db/data-source-repository';
-import type { CommissionEngine } from './commission-engine';
+import { type CommissionEngine, estimateLabel } from './commission-engine';
 import type { Identity } from '../middleware/auth';
 
 // CRM dates can be the MySQL zero-date ('0000-00-00…') on old records, which
@@ -55,10 +55,13 @@ export class StatementService {
       .map(item => {
         const estimateId   = item.data['id'] as number | undefined;
         const estimateName = String(item.data['name'] ?? item.data['id'] ?? '');
+        // Libellé lisible « Catégorie · Offre · Puissance » (ex. « PV · Offre Groupe Verlaine ·
+        // 7 kWc ») au lieu du n° de devis ; le n° reste visible via dealProjectId.
         return {
           type:          'rule_commission' as const,
-          label:         estimateName || `Devis #${estimateId}`,
+          label:         estimateLabel(item.data) || estimateName || `Devis #${estimateId}`,
           dealProjectId: estimateId,
+          crmProjectId:  (item.data['project_id'] as number | undefined) ?? undefined,
           dealName:      estimateName,
           amount:         item.amount,
           computedAmount: item.amount,
@@ -194,8 +197,12 @@ export class StatementService {
   }
   markPaying(ids: number[], batchId: string, at: string) { return this.statementRepo.markPaying(ids, batchId, at); }
   revertPaying(id: number)                      { return this.statementRepo.revertPaying(id); }
-  refuse(id: number, comment: string)           { return this.statementRepo.refuse(id, comment); }
+  refuse(id: number, comment: string, by: 'commercial' | 'daf', from: Parameters<StatementRepository['refuse']>[3]) { return this.statementRepo.refuse(id, comment, by, from); }
+  approve(id: number)                           { return this.statementRepo.approve(id); }
+  revalidate(id: number)                        { return this.statementRepo.revalidate(id); }
   updateInvoicePath(id: number, path: string, vatEligible?: boolean) { return this.statementRepo.updateInvoicePath(id, path, vatEligible); }
+  setPendingInvoice(id: number, path: string, ocr: unknown) { return this.statementRepo.setPendingInvoice(id, path, ocr); }
+  forceValidateInvoice(id: number, vatEligible: boolean) { return this.statementRepo.forceValidateInvoice(id, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
   delete(id: number)                            { return this.statementRepo.delete(id); }
 }

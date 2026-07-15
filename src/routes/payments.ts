@@ -13,6 +13,7 @@ type PayableRow = {
   id: number; commercialId: number; commercialName: string;
   totalHt: number; vatEligible: boolean; amount: number;
   iban: string | null; bic: string | null; billingName: string | null;
+  invoicePath: string | null;
   sepaBatchId: string | null; sepaAt: string | null;
 };
 
@@ -50,6 +51,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
         iban:           b?.iban ?? null,
         bic:            b?.bic ?? null,
         billingName:    b?.billingName ?? null,
+        invoicePath:    s.invoicePath ?? null,
         sepaBatchId:    s.sepaBatchId ?? null,
         sepaAt:         s.sepaAt ?? null,
       };
@@ -60,6 +62,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     id: r.id, commercial_id: r.commercialId, commercial_name: r.commercialName,
     total_ht: r.totalHt, vat_eligible: r.vatEligible, amount: r.amount,
     iban_last4: r.iban ? r.iban.slice(-4) : null, has_iban: !!r.iban,
+    has_invoice: !!r.invoicePath,
   });
 
   // Fichier SEPA d'un ensemble de lignes (triées par id pour un EndToEndId stable) et d'un lot.
@@ -85,7 +88,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   router.get('/pending', async (c) => {
     const scope = c.get('identity').scope;
     const [toExport, sending] = await Promise.all([
-      payableRows(scope, 'accepted'),
+      payableRows(scope, 'approved'),   // validés au 2e contrôle DAF — à exporter (facture attendue)
       payableRows(scope, 'paying'),
     ]);
     return c.json({
@@ -106,8 +109,11 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     }
     const scope = c.get('identity').scope;
     const ids   = new Set(c.req.valid('json').statementIds);
-    const rows  = (await payableRows(scope, 'accepted')).filter(r => ids.has(r.id));
-    if (rows.length === 0)  return c.json({ error: 'Aucun relevé accepté correspondant' }, 400);
+    const rows  = (await payableRows(scope, 'approved')).filter(r => ids.has(r.id));
+    if (rows.length === 0)  return c.json({ error: 'Aucun relevé approuvé correspondant' }, 400);
+    // Facture DÉFINITIVE requise avant tout virement (déposée sur 'approved' par le commercial).
+    const noInvoice = rows.filter(r => !r.invoicePath);
+    if (noInvoice.length)   return c.json({ error: 'Facture non déposée', payees: noInvoice.map(m => m.commercialName) }, 400);
     const missing = rows.filter(r => !r.iban);
     if (missing.length)     return c.json({ error: 'IBAN manquant', payees: missing.map(m => m.commercialName) }, 400);
 

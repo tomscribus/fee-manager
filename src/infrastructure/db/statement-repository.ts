@@ -11,6 +11,7 @@ export type FeeItemInput = {
   type: 'rule_commission' | 'manual';
   label: string;
   dealProjectId?: number;
+  crmProjectId?: number;     // id du PROJET CRM (dealProjectId = id du DEVIS)
   dealName?: string;
   amount: number;
   computedAmount?: number;   // montant moteur d'origine (défaut = amount)
@@ -93,7 +94,10 @@ export class StatementRepository {
           idAffiliate:    commissionStatements.idAffiliate,
           status:         commissionStatements.status,
           disputeComment: commissionStatements.disputeComment,
+          contestedBy:    commissionStatements.contestedBy,
           invoicePath:    commissionStatements.invoicePath,
+          pendingInvoicePath: commissionStatements.pendingInvoicePath,
+          pendingOcr:     commissionStatements.pendingOcr,
           vatEligible:    commissionStatements.vatEligible,
           sepaBatchId:    commissionStatements.sepaBatchId,
           sepaAt:         commissionStatements.sepaAt,
@@ -141,7 +145,8 @@ export class StatementRepository {
       .from(commissionStatements)
       .where(and(
         eq(commissionStatements.commercialId, commercialId),
-        inArray(commissionStatements.status, ['validated', 'contested', 'accepted']),
+        // 'approved' inclus : le commercial y dépose sa facture définitive (après le GO du DAF).
+        inArray(commissionStatements.status, ['validated', 'contested', 'accepted', 'approved']),
       ))
       .orderBy(desc(commissionStatements.id))
       .limit(1);
@@ -286,8 +291,8 @@ export class StatementRepository {
   }
 
   async updateStatus(id: number, status: StatementStatus): Promise<Statement | null> {
-    // Revalider (contested → validated) résout le litige : on efface le motif.
-    const fields = status === 'validated' ? { status, disputeComment: null } : { status };
+    // Revalider (contested → validated) résout le litige : on efface motif + origine.
+    const fields = status === 'validated' ? { status, disputeComment: null, contestedBy: null } : { status };
     const [row] = await this.db
       .update(commissionStatements)
       .set(fields)
@@ -300,7 +305,7 @@ export class StatementRepository {
   // si le relevé est ENCORE en `from`. Retourne true si la transition a eu lieu —
   // deux appels concurrents (ex. double mark-paid) → un seul réussit.
   async transition(id: number, from: StatementStatus, to: StatementStatus): Promise<boolean> {
-    const fields = to === 'validated' ? { status: to, disputeComment: null } : { status: to };
+    const fields = to === 'validated' ? { status: to, disputeComment: null, contestedBy: null } : { status: to };
     const rows = await this.db
       .update(commissionStatements)
       .set(fields)
@@ -309,48 +314,113 @@ export class StatementRepository {
     return rows.length > 0;
   }
 
-  // Export SEPA : bascule ATOMIQUEMENT les relevés `accepted` du lot → `paying` en
-  // stampant le lot (MsgId + horodatage). Ne touche QUE les `accepted` → un relevé déjà
-  // `paying`/`paid` n'est jamais ré-exporté (garde-fou double-virement). Retourne les ids
-  // réellement basculés (= ceux qui iront dans le fichier).
+  // Export SEPA : bascule ATOMIQUEMENT les relevés `approved` du lot → `paying` en
+  // stampant le lot (MsgId + horodatage). Ne touche QUE les `approved` (validés au 2e
+  // contrôle DAF, facture déposée) → un relevé déjà `paying`/`paid` n'est jamais ré-exporté
+  // (garde-fou double-virement). Retourne les ids réellement basculés (= ceux du fichier).
   async markPaying(ids: number[], batchId: string, at: string): Promise<number[]> {
     if (ids.length === 0) return [];
     const rows = await this.db
       .update(commissionStatements)
       .set({ status: 'paying', sepaBatchId: batchId, sepaAt: at })
-      .where(and(inArray(commissionStatements.id, ids), eq(commissionStatements.status, 'accepted')))
+      .where(and(inArray(commissionStatements.id, ids), eq(commissionStatements.status, 'approved')))
       .returning({ id: commissionStatements.id });
     return rows.map(r => r.id);
   }
 
-  // Annuler l'envoi (lot rejeté par la banque) : `paying` → `accepted`, on efface le lot
+  // Annuler l'envoi (lot rejeté par la banque) : `paying` → `approved`, on efface le lot
   // → ré-export propre. Conditionnel sur `paying` (ne défait pas un relevé déjà payé).
   async revertPaying(id: number): Promise<boolean> {
     const rows = await this.db
       .update(commissionStatements)
-      .set({ status: 'accepted', sepaBatchId: null, sepaAt: null })
+      .set({ status: 'approved', sepaBatchId: null, sepaAt: null })
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'paying')))
       .returning({ id: commissionStatements.id });
     return rows.length > 0;
   }
 
-  // Commercial refuses their validated statement with a reason → contested.
-  async refuse(id: number, comment: string): Promise<Statement | null> {
+  // Refus → contested, avec l'ORIGINE (commercial ou daf) qui pilotera la cible de la
+  // revalidation. Conditionnel sur `from` (anti-TOCTOU) : commercial refuse depuis
+  // 'validated', le DAF (2e contrôle KO) depuis 'accepted'.
+  async refuse(id: number, comment: string, by: 'commercial' | 'daf', from: StatementStatus): Promise<boolean> {
+    const rows = await this.db
+      .update(commissionStatements)
+      .set({ status: 'contested', disputeComment: comment, contestedBy: by })
+      .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, from)))
+      .returning({ id: commissionStatements.id });
+    return rows.length > 0;
+  }
+
+  // DAF valide au 2e contrôle : accepted → approved (atomique). Après ce GO, le commercial
+  // dépose sa facture DÉFINITIVE (sur 'approved'), puis le DAF exporte le SEPA.
+  async approve(id: number): Promise<boolean> {
+    const rows = await this.db
+      .update(commissionStatements)
+      .set({ status: 'approved' })
+      .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'accepted')))
+      .returning({ id: commissionStatements.id });
+    return rows.length > 0;
+  }
+
+  // Manager revalide un relevé contesté → route selon l'ORIGINE du refus :
+  //   commercial → 'validated' (le commercial re-accepte) ; daf → 'accepted' DIRECT (le
+  //   commercial n'est PAS re-sollicité). Efface motif + origine. Conditionnel sur 'contested'.
+  async revalidate(id: number): Promise<Statement | null> {
+    const st = await this.findById(id);
+    if (!st || st.status !== 'contested') return null;
+    const target: StatementStatus = st.contestedBy === 'daf' ? 'accepted' : 'validated';
     const [row] = await this.db
       .update(commissionStatements)
-      .set({ status: 'contested', disputeComment: comment })
-      .where(eq(commissionStatements.id, id))
+      .set({ status: target, disputeComment: null, contestedBy: null })
+      .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'contested')))
       .returning();
     return row ?? null;
   }
 
   async updateInvoicePath(id: number, invoicePath: string, vatEligible?: boolean): Promise<Statement | null> {
     // vatEligible fourni = on FIGE le statut TVA au dépôt de la facture (sinon inchangé).
-    const fields = vatEligible === undefined ? { invoicePath } : { invoicePath, vatEligible };
+    // Une facture conforme SUPERSÈDE toute facture recalée en attente (efface le pending).
+    const clearPending = { pendingInvoicePath: null, pendingOcr: null };
+    const fields = vatEligible === undefined
+      ? { invoicePath, ...clearPending }
+      : { invoicePath, vatEligible, ...clearPending };
     const [row] = await this.db
       .update(commissionStatements)
       .set(fields)
       .where(eq(commissionStatements.id, id))
+      .returning();
+    return row ?? null;
+  }
+
+  // Facture recalée par l'OCR : on GARE le fichier (chemin + diff) au lieu de le jeter,
+  // pour que le DAF puisse la débloquer manuellement. N'affecte PAS invoicePath : le relevé
+  // reste sans facture officielle tant que le DAF n'a pas validé.
+  async setPendingInvoice(id: number, pendingInvoicePath: string, pendingOcr: unknown): Promise<Statement | null> {
+    const [row] = await this.db
+      .update(commissionStatements)
+      .set({ pendingInvoicePath, pendingOcr })
+      .where(eq(commissionStatements.id, id))
+      .returning();
+    return row ?? null;
+  }
+
+  // DAF débloque une facture recalée (bypass OCR) : promeut le fichier garé en facture
+  // officielle et FIGE le statut TVA. Conditionnel (validated + pending présent) → pas de
+  // promotion d'un relevé sans facture en attente ni d'un relevé déjà accepté/payé.
+  async forceValidateInvoice(id: number, vatEligible: boolean): Promise<Statement | null> {
+    const [row] = await this.db
+      .update(commissionStatements)
+      .set({
+        invoicePath:        sql`${commissionStatements.pendingInvoicePath}`,
+        vatEligible,
+        pendingInvoicePath: null,
+        pendingOcr:         null,
+      })
+      .where(and(
+        eq(commissionStatements.id, id),
+        eq(commissionStatements.status, 'approved'),
+        isNotNull(commissionStatements.pendingInvoicePath),
+      ))
       .returning();
     return row ?? null;
   }
@@ -389,6 +459,7 @@ export class StatementRepository {
       type:              i.type,
       label:             i.label,
       dealProjectId:     i.dealProjectId ?? null,
+      crmProjectId:      i.crmProjectId ?? null,
       dealName:          i.dealName ?? null,
       amount:            i.amount,
       computedAmount:    i.computedAmount ?? i.amount,

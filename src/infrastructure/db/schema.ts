@@ -178,14 +178,24 @@ export const commissionStatements = sqliteTable("commission_statements", {
     .$type<StatementStatus>()
     .notNull()
     .default("generated"),
-  // Motif de refus saisi par le commercial (posé en contested, effacé à la revalidation).
+  // Motif de refus saisi en contested (par le commercial OU le DAF), effacé à la revalidation.
   disputeComment: text("dispute_comment"),
+  // Origine du refus quand status='contested' : 'commercial' (revalider → validated, le
+  // commercial re-accepte) ou 'daf' (2e contrôle KO → revalider → accepted DIRECT, le
+  // commercial n'est pas re-sollicité). Null hors contested.
+  contestedBy: text("contested_by").$type<"commercial" | "daf">(),
   invoicePath: text("invoice_path"),
   // Lot SEPA : identifiant (= MsgId du pain.001) et horodatage posés quand le DAF exporte
   // le fichier (accepted → paying). Permet de re-télécharger LE MÊME lot (même MsgId → la
   // banque dédupe) au lieu d'en générer un nouveau, et de tracer l'envoi. Effacés au revert.
   sepaBatchId: text("sepa_batch_id"),
   sepaAt: text("sepa_at"),
+  // Facture DÉPOSÉE mais recalée par l'OCR : garée en attente de contrôle MANUEL par le
+  // DAF (bypass OCR). `pendingOcr` = le résultat OCR (pourquoi ça n'a pas matché), affiché
+  // au DAF pour sa revue. Le DAF valide (pending → invoicePath) ou rejette (efface). Le
+  // dépôt d'une facture conforme (invoicePath posé) efface aussi le pending (superseded).
+  pendingInvoicePath: text("pending_invoice_path"),
+  pendingOcr: text("pending_ocr", { mode: "json" }).$type<unknown>(),
   // Statut TVA FIGÉ au dépôt de la facture (null = pas encore figé → on lit le live
   // billing_info). Une fois la facture déposée, le paiement DOIT suivre ce snapshot
   // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
@@ -248,6 +258,9 @@ export const feeItems = sqliteTable("fee_items", {
     .default("rule_commission"),
   label: text("label").notNull(),
   dealProjectId: integer("deal_project_id"),
+  // id du PROJET CRM (distinct de dealProjectId qui stocke l'id du DEVIS/prestation).
+  // Informatif : affiché dans le détail de la ligne (manager + commercial).
+  crmProjectId: integer("crm_project_id"),
   dealName: text("deal_name"),
   // amount = montant effectif (peut être ajusté par l'admin) ; computedAmount =
   // montant d'origine calculé par le moteur ; adjustmentComment = justification
