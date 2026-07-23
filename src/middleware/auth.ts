@@ -1,45 +1,63 @@
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 import type { StatementWithItems } from '../infrastructure/db/statement-repository';
 
-// Périmètre de gestion d'un admin :
-//  - 'all'      : DAF / admin → tout
-//  - 'managed'  : manager scopé par SES crmusers gérés (iso_crmusers_managers) — le modèle courant
-//  - 'affiliate'/'internal' : LEGACY (managers affilié/interne, filtre par population id_affiliate)
-export type Scope = 'all' | 'managed' | 'affiliate' | 'internal';
+// AUTORISATION 100% PERMISSIONS (plus de notion de « rôle »). Deux axes indépendants :
+//   1) PERMISSION (ce que tu peux faire) — vient du token IdP (app Fees) : `fees.*` + `*`.
+//   2) OWNERSHIP (sur QUOI) — vient du CRM (`managed_crmusers`) : all / managed / soi.
+// Les rôles IdP (Admin/DAF/Manager) ne sont que des bundles de ces permissions, invisibles ici.
 
-// LEGACY : un relevé (par son id_affiliate : 0 = interne, >0 = affilié) est-il dans le
-// périmètre population donné ? Conservé pour les managers affilié/interne existants.
-export function inScope(scope: Scope, idAffiliate: number): boolean {
-  return scope === 'all' || (scope === 'affiliate' ? idAffiliate > 0 : scope === 'internal' ? idAffiliate === 0 : false);
-}
+// Permissions Fees reconnues (source de vérité = le token).
+export const PERM = {
+  STATEMENTS: 'fees.statements.manage',
+  CONTROL:    'fees.control',
+  PAYMENTS:   'fees.payments',
+  CONFIG:     'fees.config',
+  AUDIT:      'fees.audit',
+  IMPERSONATE:'fees.impersonate',
+} as const;
+
+// Perms qui donnent l'ownership GLOBAL (voir/agir sur tout) : les rôles globaux admin/DAF.
+// L'admin n'est PAS team lead : son « tout » vient de sa permission, pas d'un managed vide.
+const ALL_SCOPE_PERMS = ['*', PERM.CONFIG, PERM.PAYMENTS] as const;
 
 export type Identity = {
   id:     number;
   name:   string;
-  role:   string;
-  canPay: boolean;   // rôle DAF : seul habilité à déclencher les paiements (SoD)
-  scope:  Scope;     // périmètre de gestion
-  managedCrmusers?: number[];   // scope 'managed' : les crmusers que ce manager gère (via /identity)
+  perms:  string[];             // permissions Fees du token ('*' = tout)
+  managedCrmusers?: number[];   // ownership : crmusers gérés (team lead), via CRM /identity
   claims: Record<string, unknown>;
-  canImpersonate?: boolean;   // vrai admin + DEV_IMPERSONATION (ou local) → bannière d'impersonation
+  canImpersonate?: boolean;     // vrai admin + DEV_IMPERSONATION → bannière d'impersonation
 };
 
-// Un manager peut-il agir sur ce relevé (par son crmuser ASSIGNÉ + sa population) ?
-//   admin/DAF → tout ; 'managed' → uniquement ses crmusers gérés ; affilié/interne → LEGACY population.
-export function canManage(identity: Identity, s: { commercialId: number; idAffiliate: number }): boolean {
-  if (identity.scope === 'all') return true;
-  if (identity.scope === 'managed') return (identity.managedCrmusers ?? []).includes(s.commercialId);
-  return inScope(identity.scope, s.idAffiliate);
+// A-t-il la permission `perm` ? ('*' = super-admin, tout.)
+export function can(identity: Identity, perm: string): boolean {
+  return identity.perms.includes('*') || identity.perms.includes(perm);
 }
 
-// Rôles IdP donnant accès admin à fee-manager (+ leur périmètre).
-const ADMIN_ROLES = ['admin', 'DAF', 'manager', 'manager-affilie', 'manager-interne'];
-function scopeFromRoles(roles: string[]): Scope {
-  if (roles.includes('admin') || roles.includes('DAF')) return 'all';
-  if (roles.includes('manager')) return 'managed';   // scopé par iso_crmusers_managers
-  if (roles.includes('manager-affilie')) return 'affiliate';
-  if (roles.includes('manager-interne')) return 'internal';
-  return 'all';
+// Back-office = possède au moins une permission `fees.*` (ou '*'). Sinon = payé (espace perso).
+export function isBackOffice(identity: Identity): boolean {
+  return identity.perms.some(p => p === '*' || p.startsWith('fees.'));
+}
+
+// Ownership : peut-il agir sur le relevé de ce crmuser ?
+//   - perm globale ('*'/config/payments) → tout (admin/DAF, ownership sur tout) ;
+//   - sinon manager (`fees.statements.manage`) → UNIQUEMENT ses managed_crmusers.
+//     DÉFENSIF : managed_crmusers vide ⇒ RIEN (jamais « tout » par défaut) ;
+//   - aucune perm de gestion → false.
+export function canManage(identity: Identity, s: { commercialId: number }): boolean {
+  if (ALL_SCOPE_PERMS.some(p => identity.perms.includes(p))) return true;
+  if (can(identity, PERM.STATEMENTS)) return (identity.managedCrmusers ?? []).includes(s.commercialId);
+  return false;
+}
+
+// Extrait les permissions Fees d'un objet claims (token IdP) : `properties.permissions`.
+function permsFrom(props: Record<string, unknown>): string[] {
+  const p = props['permissions'];
+  const list = Array.isArray(p) ? p.map(String) : [];
+  // Legacy/robustesse : un `roles:['admin']` (super-admin global IdP) vaut '*'.
+  const roles = Array.isArray(props['roles']) ? (props['roles'] as unknown[]).map(String) : [];
+  if (roles.includes('admin') && !list.includes('*')) list.push('*');
+  return list;
 }
 
 export type Bindings = {
@@ -82,21 +100,19 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   }
 }
 
-const SCOPES: Scope[] = ['all', 'managed', 'affiliate', 'internal'];
+// Mode DEV/TEST : identité forgée. Les permissions se lisent à plat OU sous `properties`
+// (comme le token SSO). `managed_crmusers` = ownership. Plus de role/scope/canPay.
 function claimsToIdentity(claims: Record<string, unknown>): Identity | null {
   const id = Number(claims['crmuser_id'] ?? claims['id'] ?? 0);
   if (!id) return null;
-  const roles = Array.isArray(claims['roles']) ? (claims['roles'] as unknown[]).map(String) : [];
-  const scope = SCOPES.includes(claims['scope'] as Scope) ? claims['scope'] as Scope : scopeFromRoles(roles);
+  const props = (claims['properties'] && typeof claims['properties'] === 'object')
+    ? claims['properties'] as Record<string, unknown> : claims;
   return {
     id,
-    name:   String(claims['name'] ?? claims['user_name'] ?? `User ${id}`),
-    role:   String(claims['role'] ?? 'commercial'),
-    canPay: claims['canPay'] === true || roles.includes('DAF'),
-    scope,
-    managedCrmusers: scope === 'managed'
-      ? (Array.isArray(claims['managed_crmusers']) ? (claims['managed_crmusers'] as unknown[]).map(Number) : [])
-      : undefined,
+    name:  String(claims['name'] ?? claims['user_name'] ?? `User ${id}`),
+    perms: permsFrom(props),
+    managedCrmusers: Array.isArray(claims['managed_crmusers'])
+      ? (claims['managed_crmusers'] as unknown[]).map(Number) : undefined,
     claims,
   };
 }
@@ -215,51 +231,46 @@ export async function identityFromToken(token: string, env: Bindings): Promise<I
 
   const props   = (claims['properties'] && typeof claims['properties'] === 'object')
     ? claims['properties'] as Record<string, unknown> : {};
-  const roles   = Array.isArray(props['roles']) ? (props['roles'] as unknown[]).map(String) : [];
   const email   = String(props['email'] ?? '');
-  const isAdmin = roles.some(r => ADMIN_ROLES.includes(r));
-  const canPay  = roles.includes('DAF');   // SoD : seul le DAF déclenche les paiements
-  const scope   = scopeFromRoles(roles);
+  // PERMISSIONS (axe action) : lues dans le token (app Fees). Back-office = a au moins une fees.*.
+  const perms   = permsFrom(props);
+  const backOffice = perms.some(p => p === '*' || p.startsWith('fees.'));
 
   // 2) Résolution crmuser via le CRM (source de vérité, auto-scopée au porteur).
   const crm = await resolveCrmIdentity(token, env.CRM_BASE_URL);
 
-  // CRM injoignable : l'admin (rôle vérifié localement) passe sans le CRM ; le
-  // commercial a besoin du crmuser → 503 (token valide, c'est le CRM qui est down).
+  // CRM injoignable : le back-office (perms vérifiées localement) passe sans le CRM ; le
+  // payé a besoin de son crmuser → 503 (token valide, c'est le CRM qui est down).
   if (crm.status === 'unavailable') {
-    if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, scope, claims };
+    if (backOffice) return { id: 0, name: email || 'Fees', perms, claims };
     throw new CrmUnavailableError();
   }
 
   const ci = crm.identity;
   if (ci && ci.id_crmuser) {
-    // Scope 'managed' (rôle manager) : liste des crmusers gérés fournie par /identity.
-    // Fail-closed : un manager sans liste ne gère PERSONNE (jamais 'tout' par défaut).
-    const managedCrmusers = scope === 'managed'
-      ? (Array.isArray(ci.managed_crmusers) ? ci.managed_crmusers.map(Number) : [])
-      : undefined;
+    // Ownership (axe séparé) : managed_crmusers du CRM. Défensif — un manager sans liste ne
+    // gère PERSONNE (canManage renvoie false). L'admin/DAF a l'ownership global via ses perms.
     return {
       id:     ci.id_crmuser,
       name:   ci.user_name || email || `User ${ci.id_crmuser}`,
-      role:   isAdmin ? 'admin' : 'commercial',   // interne/affilié résolu par le feed CRM (crmuser_id)
-      canPay, scope, managedCrmusers,
-      claims: { ...claims, crmuser_id: ci.id_crmuser, id_affiliate: ci.id_affiliate, roles },
+      perms,
+      managedCrmusers: Array.isArray(ci.managed_crmusers) ? ci.managed_crmusers.map(Number) : undefined,
+      claims: { ...claims, crmuser_id: ci.id_crmuser, id_affiliate: ci.id_affiliate },
     };
   }
 
-  // Admin sans compte CRM (rare) : accepté via le rôle vérifié localement.
-  if (isAdmin) return { id: 0, name: email || 'Admin', role: 'admin', canPay, scope, claims };
+  // Back-office sans compte CRM (rare) : accepté via les perms vérifiées localement.
+  if (backOffice) return { id: 0, name: email || 'Fees', perms, claims };
 
   return null;   // token valide mais pas de compte CRM ⇒ pas d'accès
 }
 
-// Impersonation : un VRAI admin peut prendre l'identité passée dans X-Impersonate (un token
-// dev décodé) SI c'est activé — AUTH_MODE=dev (local) ou DEV_IMPERSONATION=true (prod). Gate
-// sur base.role==='admin' : un non-admin ne peut JAMAIS impersonner (le header est ignoré). Le
-// token de BASE reste vérifié (SSO en prod) → aucun contournement d'auth. `canImpersonate` est
-// posé sur l'identité effective pour piloter la bannière côté front.
+// Impersonation : qui a la permission `fees.impersonate` peut prendre l'identité passée dans
+// X-Impersonate (token dev décodé) SI c'est activé — AUTH_MODE=dev (local) ou
+// DEV_IMPERSONATION=true (prod). Sans la permission, le header est ignoré. Le token de BASE
+// reste vérifié (SSO en prod) → aucun contournement. `canImpersonate` pilote la bannière front.
 function withImpersonation(base: Identity, env: Bindings, header: string | undefined): Identity {
-  const allowed = (env.AUTH_MODE === 'dev' || env.DEV_IMPERSONATION === 'true') && base.role === 'admin';
+  const allowed = (env.AUTH_MODE === 'dev' || env.DEV_IMPERSONATION === 'true') && can(base, PERM.IMPERSONATE);
   if (!allowed) return { ...base, canImpersonate: false };
   const imp = header ? resolveIdentity(`Bearer ${header}`) : null;
   return imp ? { ...imp, canImpersonate: true } : { ...base, canImpersonate: true };

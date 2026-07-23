@@ -196,6 +196,10 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // dépôt d'une facture conforme (invoicePath posé) efface aussi le pending (superseded).
   pendingInvoicePath: text("pending_invoice_path"),
   pendingOcr: text("pending_ocr", { mode: "json" }).$type<unknown>(),
+  // Revue de la facture par le contrôle de gestion : horodatage posé quand il clique
+  // « Valider la facture » (après dépôt OCR-conforme). Null = facture pas encore validée →
+  // NON exportable en SEPA. Remis à null à chaque (re)dépôt de facture (re-revue obligatoire).
+  invoiceReviewedAt: text("invoice_reviewed_at"),
   // Statut TVA FIGÉ au dépôt de la facture (null = pas encore figé → on lit le live
   // billing_info). Une fois la facture déposée, le paiement DOIT suivre ce snapshot
   // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
@@ -287,6 +291,11 @@ export const feeItems = sqliteTable("fee_items", {
   // Aide à la revue admin : coche « lu/vérifié » posée pendant la validation du
   // relevé (purement indicatif, n'impacte pas le calcul).
   reviewed: integer("reviewed", { mode: "boolean" }).notNull().default(false),
+  // Contestation LIGNE À LIGNE par le commercial (au refus) : montant qu'il propose +
+  // motif. Null = ligne non contestée. Le manager voit la proposition et décide (édite
+  // le vrai `amount` s'il l'accepte) ; effacés à la revalidation. Montant en centimes.
+  disputeAmount: moneyCents("dispute_amount"),
+  disputeComment: text("dispute_comment"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

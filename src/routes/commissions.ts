@@ -2,15 +2,15 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import type { StatementService } from '../application/statement-service';
-import { canManage, type HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { canManage, PERM, type HonoEnv } from '../middleware/auth';
+import { requirePermission } from '../middleware/guards';
 
 // Le grand livre des commissions — ADMIN UNIQUEMENT. Jamais exposé au commercial
 // (il ne voit que ses relevés validés/acceptés). Persisté par défaut ; le live
 // (pending) ne se calcule qu'au drill-down sur une personne.
 export function commissionsRouter(service: StatementService) {
   const router = new Hono<HonoEnv>();
-  router.use(requireAdmin);
+  router.use(requirePermission(PERM.STATEMENTS));
 
   // Persisté : toutes les lignes de commission + leur état, filtrables par
   // user et plage de dates (sur la date du devis).
@@ -38,11 +38,8 @@ export function commissionsRouter(service: StatementService) {
     async (c) => {
       const identity = c.get('identity');
       const { crmuser_id } = c.req.valid('query');
-      // Global (DAF) OU manager pour SES crmusers gérés. Legacy affilié/interne : on ne peut
-      // pas vérifier la population de la cible sans appel CRM → refusé (comme avant).
-      const allowed = identity.scope === 'all'
-        || (identity.scope === 'managed' && (identity.managedCrmusers ?? []).includes(crmuser_id));
-      if (!allowed) return c.json({ error: 'Aperçu live hors périmètre' }, 403);
+      // Ownership : global (perm all) OU manager pour SES crmusers gérés (défensif si vide).
+      if (!canManage(identity, { commercialId: crmuser_id })) return c.json({ error: 'Aperçu live hors périmètre' }, 403);
       return c.json(await service.pendingCommissions(crmuser_id), 200);
     },
   );

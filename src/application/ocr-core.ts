@@ -19,13 +19,22 @@ export type OcrResult = {
   discrepancies:  string[];
 };
 
-// Lignes ATTENDUES (depuis le relevé) à retrouver dans la facture.
-export type ExpectedLine = { label: string; amountHt: number };
+// Lignes ATTENDUES (depuis le relevé) à retrouver dans la facture. On s'ancre sur
+// l'ID DU DEVIS (dealProjectId, imprimé sur l'appel à facture) + le montant, PAS
+// sur le libellé (matching flou = trop de faux rejets). `label` sert seulement aux
+// messages d'erreur. dealProjectId null = ligne manuelle/globale (pas d'ancre id).
+export type ExpectedLine = { dealProjectId: number | null; amountHt: number; label?: string };
 // vatEligible (défaut true) : false = payé non assujetti (franchise 293 B) → sa
-// facture est en HT seul (ni TVA ni TTC) → on NE vérifie PAS le total TTC.
+// facture est en HT seul (ni TVA ni TTC) → on NE vérifie PAS le total TTC ni le n° TVA.
 export type Expected     = { totalHt: number; lines: ExpectedLine[]; vatEligible?: boolean };
 
 const TOLERANCE = 0.10;
+
+// Présence d'un SIREN (9 chiffres, éventuellement groupés) ou du mot-clé — contrôle
+// de PRÉSENCE seulement (pas de comparaison de valeur : fee-manager ne stocke pas le SIREN).
+const SIREN_RE = /siren|siret|\b\d{9}\b|\b\d{3}[ .]\d{3}[ .]\d{3}\b/i;
+// Présence d'un n° de TVA intracom français (FR + 2 car. + 9 chiffres) ou du mot-clé.
+const VAT_RE   = /\bFR[ ]?[0-9A-Z]{2}[ ]?\d{3}[ ]?\d{3}[ ]?\d{3}\b|tva\s*intra/i;
 
 // Arrondi 2 décimales, format « 14799,14 » (évite les 14799.137999999999).
 function eur(n: number): string {
@@ -66,9 +75,12 @@ export function parseTotals(text: string): InvoiceTotals {
   };
 }
 
-// Analyse le TEXTE déjà extrait : (1) cohérence des totaux HT/TTC, (2) chaque
-// LIGNE attendue du relevé doit apparaître dans la facture (montant strict +
-// libellé présent). Le contrôle du total HT garde déjà contre les lignes en trop.
+// Analyse le TEXTE déjà extrait — contrôle SIMPLIFIÉ, ancré sur des identifiants
+// forts (plus de matching de libellé, source de faux rejets) :
+//   (1) totaux : Total HT (+ TTC si assujetti) présents et conformes ;
+//   (2) par ligne : l'ID DU DEVIS + le montant apparaissent (sur une même ligne
+//       texte) ; ligne manuelle (sans id) → montant présent seul ;
+//   (3) présence d'un SIREN ; (4) présence d'un n° de TVA (si assujetti).
 export function analyzeText(text: string, expected: Expected): OcrResult {
   const inv  = parseTotals(text);
   const disc: string[] = [];
@@ -92,34 +104,34 @@ export function analyzeText(text: string, expected: Expected): OcrResult {
     }
   }
 
-  // Vérification LIGNE À LIGNE. On ignore les lignes de totaux (total/TVA/TTC) ;
-  // chaque montant de ligne attendu doit correspondre à une ligne distincte de la
-  // facture, portant un libellé (strict sur le montant, tolérant sur le libellé).
-  const lineItems = text
+  // Vérification LIGNE À LIGNE : id du devis + montant. On ignore les lignes de
+  // totaux. `used` évite qu'une même ligne facture couvre deux lignes attendues.
+  const textLines = text
     .split(/\r?\n/)
     .map(l => l.trim())
-    .filter(l => l && !/total|t\.?v\.?a|t\.?t\.?c/i.test(l))
-    .flatMap(l => amountsIn(l).map(amount => ({ line: l, amount })));
-
+    .filter(l => l && !/total|t\.?v\.?a|t\.?t\.?c/i.test(l));
   const used = new Set<number>();
   for (const exp of expected.lines) {
     const targetHt  = round2(exp.amountHt);
     const targetTtc = round2(exp.amountHt * TVA_RATE);
-    // Assujetti : la facture peut détailler ses lignes en HT OU en TTC (ligne × 1,2) →
-    // on accepte les deux, sinon une facture correcte détaillée en TTC serait faussement
-    // rejetée. Non-assujetti (293 B) = HT seul.
-    const matches = (a: number) =>
-      Math.abs(a - targetHt) <= 0.02 || (assujetti && Math.abs(a - targetTtc) <= 0.02);
-    const idx = lineItems.findIndex((it, i) => !used.has(i) && matches(it.amount));
+    // Assujetti : la facture peut détailler en HT OU en TTC (× 1,2) → on accepte les deux.
+    const hasAmount = (l: string) =>
+      amountsIn(l).some(a => Math.abs(a - targetHt) <= 0.02 || (assujetti && Math.abs(a - targetTtc) <= 0.02));
+    const id = exp.dealProjectId;
+    // id du devis borné par des non-chiffres (évite 374 ⊂ 3745).
+    const hasId = id != null ? (l: string) => new RegExp(`(?<!\\d)${id}(?!\\d)`).test(l) : () => true;
+    const idx = textLines.findIndex((l, i) => !used.has(i) && hasId(l) && hasAmount(l));
     if (idx === -1) {
-      disc.push(`Ligne « ${exp.label} » (${eur(targetHt)} €) introuvable dans la facture`);
+      const who = id != null ? `Devis ${id}` : `Ligne « ${exp.label ?? ''} »`;
+      disc.push(`${who} (${eur(targetHt)} €) introuvable dans la facture`);
     } else {
       used.add(idx);
-      if (!/[A-Za-zÀ-ÿ]{3,}/.test(lineItems[idx].line)) {
-        disc.push(`Ligne à ${eur(targetHt)} € sans libellé identifiable`);
-      }
     }
   }
+
+  // Présence SIREN (toujours) et n° TVA (si assujetti) — contrôle de présence seul.
+  if (!SIREN_RE.test(text)) disc.push('SIREN non trouvé dans la facture');
+  if (assujetti && !VAT_RE.test(text)) disc.push('Numéro de TVA non trouvé dans la facture');
 
   return {
     success: true,

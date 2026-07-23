@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import type { HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { PERM, type HonoEnv } from '../middleware/auth';
+import { requirePermission } from '../middleware/guards';
 import type { CrmClient } from '../infrastructure/crm-client';
 
 // Annuaire des MANAGERS + leur périmètre (crmusers gérés) — admin uniquement.
@@ -9,7 +9,7 @@ import type { CrmClient } from '../infrastructure/crm-client';
 // managed_crmusers, décodé par claimsToIdentity → canManage).
 export function managersRouter(crm: CrmClient) {
   const router = new Hono<HonoEnv>();
-  router.use(requireAdmin);
+  router.use(requirePermission(PERM.IMPERSONATE));
 
   router.get('/', async (c) => {
     if (!crm.baseUrl) return c.json({ error: 'CRM_BASE_URL non configuré' }, 503);

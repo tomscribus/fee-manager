@@ -42,7 +42,7 @@ export function auditMiddleware(auditRepo: AuditRepository) {
     const write = auditRepo.insert({
       actorId:   identity.id,
       actorName: identity.name,
-      actorRole: identity.role,
+      actorRole: identity.perms.join(',') || 'commercial',   // permissions Fees de l'acteur (ou payé)
       method:    c.req.method,
       path:      c.req.path,
       entityType,

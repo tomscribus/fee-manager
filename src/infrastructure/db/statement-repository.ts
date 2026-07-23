@@ -52,10 +52,11 @@ function collectItems(rows: { item: FeeItem | null }[]): FeeItem[] {
 export class StatementRepository {
   constructor(private readonly db: Db) {}
 
-  // Ids de DEVIS (le champ `dealProjectId` stocke en réalité l'id_prestation, pas le
-  // projet) distincts des lignes PAYABLES d'un lot de relevés → envoyés au CRM au paiement,
-  // qui remonte au projet pour poser fee_status='paid'. Payables seulement : on ne flague
-  // que les devis réellement commissionnés (les lignes consommées ≤0 ne sont pas un paiement).
+  // Ids de DEVIS (le champ `dealProjectId` stocke en réalité l'id_prestation, pas le projet)
+  // d'un lot de relevés → envoyés au CRM au paiement, qui remonte au projet pour poser
+  // fee_status='paid'. On inclut TOUTES les lignes — payables ET consommées (≤0) : un devis à
+  // 0 traité et payé doit aussi être « soldé » côté CRM, sinon il réapparaît dans le feed après
+  // une purge des relevés (la consommation locale ne survit pas à une purge).
   async estimateIdsForStatements(statementIds: number[]): Promise<number[]> {
     if (statementIds.length === 0) return [];
     const rows = await this.db
@@ -63,7 +64,6 @@ export class StatementRepository {
       .from(feeItems)
       .where(and(
         inArray(feeItems.statementId, statementIds),
-        eq(feeItems.payable, true),
         isNotNull(feeItems.dealProjectId),
       ));
     return rows.map(r => r.projectId).filter((id): id is number => id != null);
@@ -96,6 +96,7 @@ export class StatementRepository {
           disputeComment: commissionStatements.disputeComment,
           contestedBy:    commissionStatements.contestedBy,
           invoicePath:    commissionStatements.invoicePath,
+          invoiceReviewedAt: commissionStatements.invoiceReviewedAt,
           pendingInvoicePath: commissionStatements.pendingInvoicePath,
           pendingOcr:     commissionStatements.pendingOcr,
           vatEligible:    commissionStatements.vatEligible,
@@ -203,6 +204,18 @@ export class StatementRepository {
     if (!item) return null;
     await this.recalcTotal(item.statementId);
     return item;
+  }
+
+  // Supprime une ligne (scopée au relevé). Son devis n'étant plus « compté » (getAccounted-
+  // ProjectIds interroge fee_items), il RÉAPPARAÎT automatiquement dans le live/en-attente.
+  async deleteFeeItem(statementId: number, itemId: number): Promise<boolean> {
+    const rows = await this.db
+      .delete(feeItems)
+      .where(and(eq(feeItems.id, itemId), eq(feeItems.statementId, statementId)))
+      .returning({ id: feeItems.id });
+    if (rows.length === 0) return false;
+    await this.recalcTotal(statementId);
+    return true;
   }
 
   // Projects already on the commercial's statements in the given statuses. For
@@ -342,13 +355,37 @@ export class StatementRepository {
   // Refus → contested, avec l'ORIGINE (commercial ou daf) qui pilotera la cible de la
   // revalidation. Conditionnel sur `from` (anti-TOCTOU) : commercial refuse depuis
   // 'validated', le DAF (2e contrôle KO) depuis 'accepted'.
-  async refuse(id: number, comment: string, by: 'commercial' | 'daf', from: StatementStatus): Promise<boolean> {
+  // `lines` (refus commercial) : contestations LIGNE À LIGNE = montant proposé + motif,
+  // stockées sur les fee_items ciblés (scopées au relevé pour éviter tout itemId étranger).
+  async refuse(
+    id: number,
+    comment: string,
+    by: 'commercial' | 'daf',
+    from: StatementStatus,
+    lines: { itemId: number; amount: number; comment: string }[] = [],
+  ): Promise<boolean> {
     const rows = await this.db
       .update(commissionStatements)
       .set({ status: 'contested', disputeComment: comment, contestedBy: by })
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, from)))
       .returning({ id: commissionStatements.id });
-    return rows.length > 0;
+    if (rows.length === 0) return false;   // relevé plus dans `from` → on ne touche pas aux lignes
+    // Refus = retour en correction chez le manager : on RÉINITIALISE les coches « vérifié »
+    // (la vérification précédente est périmée) → il devra tout re-vérifier avant de revalider.
+    await this.db.update(feeItems).set({ reviewed: false }).where(eq(feeItems.statementId, id));
+    for (const l of lines) {
+      await this.db
+        .update(feeItems)
+        .set({ disputeAmount: l.amount, disputeComment: l.comment })
+        .where(and(eq(feeItems.id, l.itemId), eq(feeItems.statementId, id)));
+    }
+    return true;
+  }
+
+  // Réinitialise les coches « vérifié » de toutes les lignes d'un relevé (nouvelle étape de
+  // revue : le manager après refus, ou le DAF au 2e contrôle après acceptation).
+  async resetReviewed(statementId: number): Promise<void> {
+    await this.db.update(feeItems).set({ reviewed: false }).where(eq(feeItems.statementId, statementId));
   }
 
   // DAF valide au 2e contrôle : accepted → approved (atomique). Après ce GO, le commercial
@@ -374,19 +411,44 @@ export class StatementRepository {
       .set({ status: target, disputeComment: null, contestedBy: null })
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'contested')))
       .returning();
-    return row ?? null;
+    if (!row) return null;
+    // Litige résolu → on efface les contestations ligne à ligne du relevé.
+    await this.db.update(feeItems).set({ disputeAmount: null, disputeComment: null }).where(eq(feeItems.statementId, id));
+    return row;
   }
 
   async updateInvoicePath(id: number, invoicePath: string, vatEligible?: boolean): Promise<Statement | null> {
     // vatEligible fourni = on FIGE le statut TVA au dépôt de la facture (sinon inchangé).
     // Une facture conforme SUPERSÈDE toute facture recalée en attente (efface le pending).
-    const clearPending = { pendingInvoicePath: null, pendingOcr: null };
+    // invoiceReviewedAt remis à null : un (re)dépôt de facture EXIGE une nouvelle revue du DAF.
+    const clearPending = { pendingInvoicePath: null, pendingOcr: null, invoiceReviewedAt: null };
     const fields = vatEligible === undefined
       ? { invoicePath, ...clearPending }
       : { invoicePath, vatEligible, ...clearPending };
     const [row] = await this.db
       .update(commissionStatements)
       .set(fields)
+      .where(eq(commissionStatements.id, id))
+      .returning();
+    return row ?? null;
+  }
+
+  // Contrôle de gestion VALIDE la facture déposée (OCR-conforme) → horodatage → exportable.
+  async reviewInvoice(id: number): Promise<Statement | null> {
+    const [row] = await this.db
+      .update(commissionStatements)
+      .set({ invoiceReviewedAt: new Date().toISOString() })
+      .where(eq(commissionStatements.id, id))
+      .returning();
+    return row ?? null;
+  }
+
+  // Contrôle de gestion REJETTE la facture déposée : on efface le fichier officiel et la revue
+  // (le relevé reste `approved` → le commercial re-dépose), avec un motif tracé en commentaire.
+  async rejectInvoice(id: number, comment: string | null): Promise<Statement | null> {
+    const [row] = await this.db
+      .update(commissionStatements)
+      .set({ invoicePath: null, invoiceReviewedAt: null, disputeComment: comment ?? null })
       .where(eq(commissionStatements.id, id))
       .returning();
     return row ?? null;
@@ -415,6 +477,8 @@ export class StatementRepository {
         vatEligible,
         pendingInvoicePath: null,
         pendingOcr:         null,
+        // Le déblocage manuel EST une revue de la facture par le contrôle de gestion → exportable.
+        invoiceReviewedAt:  new Date().toISOString(),
       })
       .where(and(
         eq(commissionStatements.id, id),

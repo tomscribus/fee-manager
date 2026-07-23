@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
 import type { HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { requirePermission } from '../middleware/guards';
+import { PERM } from '../middleware/auth';
 import type { AuditRepository } from '../infrastructure/db/audit-repository';
 
 export function auditRouter(auditRepo: AuditRepository) {
   const router = new Hono<HonoEnv>();
-  router.use(requireAdmin);   // journal d'audit = admin only (garde partagée)
+  router.use(requirePermission(PERM.AUDIT));
 
   router.get('/', async (c) => {
     return c.json(await auditRepo.findRecent(200), 200);

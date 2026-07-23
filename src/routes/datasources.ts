@@ -3,7 +3,8 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { DataSourceRepository } from '../infrastructure/db/data-source-repository';
 import type { HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { requirePermission } from '../middleware/guards';
+import { PERM } from '../middleware/auth';
 import {
   IntrospectionService,
   EndpointUnreachableError,
@@ -43,7 +44,7 @@ export function dataSourcesRouter(dataSourceRepo: DataSourceRepository, introspe
   // TOUT le router (lecture, introspection ET mutations) : l'introspection fait
   // fetcher une URL arbitraire par le Worker (SSRF) et les sources exposent leurs
   // headers (token CRM) → aucune route ne doit être ouverte aux non-admins.
-  router.use(requireAdmin);
+  router.use(requirePermission(PERM.CONFIG));
 
   router.post('/introspect', zValidator('json', z.object({
     url:          z.string().url(),

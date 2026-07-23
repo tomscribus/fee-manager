@@ -27,34 +27,34 @@ test('mode dev explicite : token forgé accepté (local/test)', async () => {
 
 test('sécu : un token .dev en BASE n\'est PLUS accepté en prod, même avec DEV_IMPERSONATION', async () => {
   const { app } = makeApp();
-  const dev = devToken({ crmuser_id: 1, role: 'admin', scope: 'all', roles: ['admin'] });
+  const dev = devToken({ crmuser_id: 1, permissions: ['*'] });
   // DEV_IMPERSONATION n'ouvre PAS l'auth : sans vrai token SSO, rien ne passe.
   expect((await app.request('/api/me', { headers: { Authorization: `Bearer ${dev}` } }, {})).status).toBe(401);
   expect((await app.request('/api/me', { headers: { Authorization: `Bearer ${dev}` } }, { DEV_IMPERSONATION: 'true' })).status).toBe(401);
 });
 
-test('impersonation : un admin prend une autre identité via X-Impersonate', async () => {
+test('impersonation : fees.impersonate prend une autre identité via X-Impersonate', async () => {
   const { app } = makeApp();
-  const target = devToken({ crmuser_id: 42, role: 'commercial', name: 'Commercial' });
+  const target = devToken({ crmuser_id: 42, name: 'Commercial', permissions: [] });
   const res = await app.request('/api/me', {
     headers: { Authorization: `Bearer ${ADMIN}`, 'X-Impersonate': target },
   }, { AUTH_MODE: 'dev' });
   expect(res.status).toBe(200);
-  const body = await res.json() as { id: number; role: string; canImpersonate: boolean };
+  const body = await res.json() as { id: number; perms: string[]; canImpersonate: boolean };
   expect(body.id).toBe(42);
-  expect(body.role).toBe('commercial');
-  expect(body.canImpersonate).toBe(true);   // reste vrai : le VRAI user est admin
+  expect(body.perms).toEqual([]);
+  expect(body.canImpersonate).toBe(true);   // reste vrai : le VRAI user a fees.impersonate ('*')
 });
 
-test('impersonation : un NON-admin ne peut PAS impersonner (header ignoré, pas d\'escalade)', async () => {
+test('impersonation : sans fees.impersonate, header ignoré (pas d\'escalade)', async () => {
   const { app } = makeApp();
-  const base   = devToken({ crmuser_id: 42, role: 'commercial', name: 'Commercial' });
-  const target = devToken({ crmuser_id: 1, role: 'admin', roles: ['admin'] });
+  const base   = devToken({ crmuser_id: 42, name: 'Commercial', permissions: [] });   // aucune perm
+  const target = devToken({ crmuser_id: 1, permissions: ['*'] });
   const res = await app.request('/api/me', {
     headers: { Authorization: `Bearer ${base}`, 'X-Impersonate': target },
   }, { AUTH_MODE: 'dev' });
   expect(res.status).toBe(200);
-  const body = await res.json() as { role: string; canImpersonate: boolean };
-  expect(body.role).toBe('commercial');       // pas d'escalade
+  const body = await res.json() as { perms: string[]; canImpersonate: boolean };
+  expect(body.perms).toEqual([]);            // pas d'escalade
   expect(body.canImpersonate).toBe(false);
 });

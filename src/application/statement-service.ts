@@ -166,6 +166,11 @@ export class StatementService {
     return this.statementRepo.setFeeItemReviewed(statementId, itemId, reviewed);
   }
 
+  // Supprime une ligne d'un relevé → son devis redevient « en attente » (live).
+  deleteFeeItem(statementId: number, itemId: number) {
+    return this.statementRepo.deleteFeeItem(statementId, itemId);
+  }
+
   // Devis (id_prestation) à flaguer « commission payée » côté CRM pour un lot de relevés.
   estimateIdsForStatements(statementIds: number[]) {
     return this.statementRepo.estimateIdsForStatements(statementIds);
@@ -197,10 +202,13 @@ export class StatementService {
   }
   markPaying(ids: number[], batchId: string, at: string) { return this.statementRepo.markPaying(ids, batchId, at); }
   revertPaying(id: number)                      { return this.statementRepo.revertPaying(id); }
-  refuse(id: number, comment: string, by: 'commercial' | 'daf', from: Parameters<StatementRepository['refuse']>[3]) { return this.statementRepo.refuse(id, comment, by, from); }
+  refuse(id: number, comment: string, by: 'commercial' | 'daf', from: Parameters<StatementRepository['refuse']>[3], lines?: Parameters<StatementRepository['refuse']>[4]) { return this.statementRepo.refuse(id, comment, by, from, lines); }
   approve(id: number)                           { return this.statementRepo.approve(id); }
+  resetReviewed(id: number)                     { return this.statementRepo.resetReviewed(id); }
   revalidate(id: number)                        { return this.statementRepo.revalidate(id); }
   updateInvoicePath(id: number, path: string, vatEligible?: boolean) { return this.statementRepo.updateInvoicePath(id, path, vatEligible); }
+  reviewInvoice(id: number)                     { return this.statementRepo.reviewInvoice(id); }
+  rejectInvoice(id: number, comment: string | null) { return this.statementRepo.rejectInvoice(id, comment); }
   setPendingInvoice(id: number, path: string, ocr: unknown) { return this.statementRepo.setPendingInvoice(id, path, ocr); }
   forceValidateInvoice(id: number, vatEligible: boolean) { return this.statementRepo.forceValidateInvoice(id, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }

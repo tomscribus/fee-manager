@@ -1,11 +1,11 @@
 import { test, expect } from 'bun:test';
 import { makeApp, req, body, ADMIN, COMMERCIAL } from './harness';
 
-test('harness: /api/me résout l\'identité forgée (admin)', async () => {
+test('harness: /api/me résout l\'identité forgée (perms admin)', async () => {
   const { app } = makeApp();
   const res = await req(app, 'GET', '/api/me', ADMIN);
   expect(res.status).toBe(200);
-  expect((await body<{ role: string }>(res)).role).toBe('admin');
+  expect((await body<{ perms: string[] }>(res)).perms).toEqual(['*']);
 });
 
 test('harness: sans token → 401', async () => {

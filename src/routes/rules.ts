@@ -4,7 +4,8 @@ import { z } from 'zod';
 
 import type { RuleRepository } from '../infrastructure/db/rule-repository';
 import type { HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { requirePermission } from '../middleware/guards';
+import { PERM } from '../middleware/auth';
 import { ConditionSchema, ConclusionSchema, normalizeConditions } from '../validation/schemas';
 import { lintRules } from '../domain/rule-lint';
 
@@ -22,7 +23,7 @@ const UpdateRuleSchema = CreateRuleSchema.partial();
 
 export function rulesRouter(ruleRepo: RuleRepository) {
   const router = new Hono<HonoEnv>();
-  router.use(requireAdmin);
+  router.use(requirePermission(PERM.CONFIG));
 
   // Liste vivante (sans les archivées).
   router.get('/', async (c) => {

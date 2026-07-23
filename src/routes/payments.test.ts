@@ -47,6 +47,16 @@ test('mark-paid : pose fee_status CRM sur les projets AVANT de payer', async () 
   expect(posted).toEqual([{ path: '/projects/fee-status', body: { ids: [777] } }]);
 });
 
+test('mark-paid : les devis CONSOMMÉS (≤0) sont AUSSI soldés côté CRM', async () => {
+  const posted: { body: { ids: number[] } }[] = [];
+  const crm = { ...fakeCrm, post: async (_p: string, b: { ids: number[] }) => { posted.push({ body: b }); return {}; } } as unknown as CrmClient;
+  const { app, db } = makeApp({ crm });
+  const id = await seedPayingWithProject(db, 777);   // ligne payable, projet 777
+  await db.insert(feeItems).values({ statementId: id, type: 'rule_commission', label: 'c', amount: 0, dealProjectId: 888, payable: false });   // consommée
+  await body<Mark>(await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [id] }));
+  expect(posted[0].body.ids.sort()).toEqual([777, 888]);   // payable ET consommé
+});
+
 test('mark-paid : échec CRM → 502, relevé NON payé (reste paying, re-cliquable)', async () => {
   const crm = { ...fakeCrm, post: async () => { throw new Error('CRM down'); } } as unknown as CrmClient;
   const { app, db } = makeApp({ crm });
@@ -85,20 +95,12 @@ test('mark-paid : sans facture → ignoré (skipped)', async () => {
   expect(b.skipped).toEqual([id]);
 });
 
-test('mark-paid : hors périmètre → ignoré', async () => {
-  const { app, db } = makeApp();
-  const id = await seedPaying(db, { idAffiliate: 0 });
-  const payerAff = tok({ crmuser_id: 1, role: 'admin', scope: 'affiliate', roles: ['DAF'], canPay: true });
-  const b = await body<Mark>(await req(app, 'POST', '/api/payments/mark-paid', payerAff, { statementIds: [id] }));
-  expect(b.paid).toBe(0);
-  expect(b.skipped).toEqual([id]);
-});
-
-test('mark-paid : réservé au DAF (admin non-DAF → 403)', async () => {
+test('mark-paid : réservé à fees.payments (back-office sans la perm → 403)', async () => {
   const { app, db } = makeApp();
   const id = await seedPaying(db);
-  const admin = tok({ crmuser_id: 1, role: 'admin', scope: 'all', roles: ['admin'] });
-  expect((await req(app, 'POST', '/api/payments/mark-paid', admin, { statementIds: [id] })).status).toBe(403);
+  // MGR = fees.statements.manage seul, pas fees.payments.
+  const noPay = tok({ crmuser_id: 1, permissions: ['fees.statements.manage'] });
+  expect((await req(app, 'POST', '/api/payments/mark-paid', noPay, { statementIds: [id] })).status).toBe(403);
 });
 
 test('revert : paying → approved (efface le lot) — banque a rejeté', async () => {
@@ -109,6 +111,25 @@ test('revert : paying → approved (efface le lot) — banque a rejeté', async 
   const [row] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, id));
   expect(row.status).toBe('approved');   // re-export depuis 'approved' (validé DAF + facture)
   expect(row.sepaBatchId).toBeNull();
+});
+
+test('sepa : facture déposée mais NON validée par le contrôle de gestion → export bloqué (400)', async () => {
+  const company = { name: 'Groupe Verlaine', iban: 'FR7630000000000000000000000', bic: 'BNPAFRPP' };
+  const { app, db } = makeApp({ company });
+  // approved + facture, mais invoice_reviewed_at NULL.
+  const [s] = await db.insert(commissionStatements).values(
+    { commercialId: 42, commercialName: 'C', idAffiliate: 0, status: 'approved', total: 100, invoicePath: 'inv.pdf' },
+  ).returning();
+  const res = await req(app, 'POST', '/api/payments/sepa', DAF, { statementIds: [s.id] });
+  expect(res.status).toBe(400);
+  expect((await body<{ error: string }>(res)).error).toMatch(/non validée/i);
+
+  // Une fois la facture validée par le contrôle de gestion, la garde « non validée » tombe
+  // (on bute désormais sur l'IBAN manquant → preuve que le verrou de revue est franchi).
+  await req(app, 'POST', `/api/statements/${s.id}/invoice/approve`, DAF);
+  const res2 = await req(app, 'POST', '/api/payments/sepa', DAF, { statementIds: [s.id] });
+  expect(res2.status).toBe(400);
+  expect((await body<{ error: string }>(res2)).error).toMatch(/IBAN manquant/i);
 });
 
 test('pending : approved → toExport, paying → sending (total <= 0 exclu)', async () => {

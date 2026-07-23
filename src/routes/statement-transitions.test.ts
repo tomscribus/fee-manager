@@ -2,10 +2,10 @@
 // brancher la machine d'états centralisée (canTransition / ADMIN_SETTABLE).
 import { test, expect } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { commissionStatements, billingInfo } from '../infrastructure/db/schema';
+import { commissionStatements, billingInfo, feeItems } from '../infrastructure/db/schema';
 import type { StatementStatus } from '../domain/statement-status';
 import type { InvoiceBackend } from './statements';
-import { makeApp, req, body, COMMERCIAL, ADMIN, DAF } from '../test-helpers/harness';
+import { makeApp, req, body, COMMERCIAL, ADMIN, DAF, MGR } from '../test-helpers/harness';
 
 // Relevé seedé dans un statut donné, propriété du commercial 42 (COMMERCIAL).
 async function seed(status: StatementStatus, extra: Record<string, unknown> = {}) {
@@ -21,17 +21,25 @@ test('accept : refusé si pas validé (generated → 400)', async () => {
   expect((await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL)).status).toBe(400);
 });
 
-test('accept : refusé si pas d\'IBAN/BIC (validated sans coordonnées → 400)', async () => {
+test('accept : refusé si pas d\'IBAN (validated sans coordonnées → 400)', async () => {
   const { app, id } = await seed('validated');
   expect((await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL)).status).toBe(400);
 });
 
-// Nouveau flux : le commercial accepte SANS facture (elle se dépose plus tard, sur 'approved',
-// après le 2e contrôle DAF). Seul l'IBAN/BIC est exigé à l'acceptation.
-test('accept : OK SANS facture si validé + IBAN/BIC (→ 200)', async () => {
+// Nouveau flux : le commercial accepte SANS facture (elle se dépose sur 'approved', après le 2e
+// contrôle DAF). Exigés : IBAN + entité juridique (billing_name). Le BIC n'est PAS requis (IBAN-only).
+test('accept : OK avec IBAN + entité juridique, sans BIC (→ 200)', async () => {
   const { app, id, db } = await seed('validated');   // pas d'invoicePath
-  await db.insert(billingInfo).values({ crmuserId: 42, iban: 'FR7600000000000000000000000', bic: 'BICXXFRPP' });
+  await db.insert(billingInfo).values({ crmuserId: 42, iban: 'FR7600000000000000000000000', billingName: 'ACME SARL' });
   expect((await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL)).status).toBe(200);
+});
+
+test('accept : refusé si IBAN mais PAS d\'entité juridique (→ 400)', async () => {
+  const { app, id, db } = await seed('validated');
+  await db.insert(billingInfo).values({ crmuserId: 42, iban: 'FR7600000000000000000000000' });   // pas de billing_name
+  const res = await req(app, 'PATCH', `/api/statements/${id}/accept`, COMMERCIAL);
+  expect(res.status).toBe(400);
+  expect((await body<{ error: string }>(res)).error).toMatch(/entité juridique/i);
 });
 
 test('refuse : OK si validé (→ 200)', async () => {
@@ -42,6 +50,44 @@ test('refuse : OK si validé (→ 200)', async () => {
 test('refuse : refusé si pas validé (generated → 400)', async () => {
   const { app, id } = await seed('generated');
   expect((await req(app, 'PATCH', `/api/statements/${id}/refuse`, COMMERCIAL, { comment: 'non' })).status).toBe(400);
+});
+
+test('refuse : ni motif ni ligne → 400', async () => {
+  const { app, id } = await seed('validated');
+  expect((await req(app, 'PATCH', `/api/statements/${id}/refuse`, COMMERCIAL, {})).status).toBe(400);
+});
+
+test('delete ligne : OK sur relevé éditable (→ 204, total recalculé)', async () => {
+  const { app, id, db } = await seed('generated', { total: 500 });
+  const [it] = await db.insert(feeItems).values({ statementId: id, type: 'manual', label: 'L', amount: 500, payable: true }).returning();
+  expect((await req(app, 'DELETE', `/api/statements/${id}/fee-items/${it.id}`, MGR)).status).toBe(204);
+  const [gone] = await db.select().from(feeItems).where(eq(feeItems.id, it.id));
+  expect(gone).toBeUndefined();
+  const [st] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, id));
+  expect(st.total).toBe(0);   // recalculé après suppression
+});
+
+test('delete ligne : INTERDIT sur relevé validé (non éditable → 400)', async () => {
+  const { app, id, db } = await seed('validated');
+  const [it] = await db.insert(feeItems).values({ statementId: id, type: 'manual', label: 'L', amount: 500, payable: true }).returning();
+  expect((await req(app, 'DELETE', `/api/statements/${id}/fee-items/${it.id}`, MGR)).status).toBe(400);
+});
+
+test('refuse LIGNE À LIGNE : montant proposé + motif stockés sur la ligne, effacés à la revalidation', async () => {
+  const { app, id, db } = await seed('validated');
+  const [it] = await db.insert(feeItems).values({ statementId: id, type: 'rule_commission', label: 'L', amount: 500, payable: true, reviewed: true }).returning();
+  // Refus détaillé : conteste la ligne avec un montant proposé (600) + motif.
+  const res = await req(app, 'PATCH', `/api/statements/${id}/refuse`, COMMERCIAL, { lines: [{ itemId: it.id, amount: 600, comment: 'devis oublié' }] });
+  expect(res.status).toBe(200);
+  let [row] = await db.select().from(feeItems).where(eq(feeItems.id, it.id));
+  expect(row.disputeAmount).toBe(600);
+  expect(row.disputeComment).toBe('devis oublié');
+  expect(row.reviewed).toBe(false);   // coche réinitialisée → re-vérification requise
+  // Le manager revalide → contestations effacées.
+  expect((await req(app, 'PATCH', `/api/statements/${id}/revalidate`, MGR)).status).toBe(200);
+  [row] = await db.select().from(feeItems).where(eq(feeItems.id, it.id));
+  expect(row.disputeAmount).toBeNull();
+  expect(row.disputeComment).toBeNull();
 });
 
 test('status : l\'admin ne peut pas poser "contested" (hors enum → 400)', async () => {
@@ -113,9 +159,9 @@ test('force-validate : DAF débloque une facture recalée (→ 200, pending prom
   expect(row.pendingInvoicePath).toBeNull();
 });
 
-test('force-validate : un admin NON-DAF est refusé (→ 403)', async () => {
-  const { app, id } = await seed('validated', { pendingInvoicePath: 'invoices/pending-42.pdf' });
-  expect((await req(app, 'POST', `/api/statements/${id}/invoice/force-validate`, ADMIN, { reason: 'x' })).status).toBe(403);
+test('force-validate : sans fees.control (manager) est refusé (→ 403)', async () => {
+  const { app, id } = await seed('approved', { pendingInvoicePath: 'invoices/pending-42.pdf' });
+  expect((await req(app, 'POST', `/api/statements/${id}/invoice/force-validate`, MGR, { reason: 'x' })).status).toBe(403);
 });
 
 test('force-validate : le commercial est refusé (→ 403)', async () => {
@@ -133,6 +179,56 @@ test('force-validate : motif obligatoire (corps vide → 400)', async () => {
   expect((await req(app, 'POST', `/api/statements/${id}/invoice/force-validate`, DAF, { reason: '' })).status).toBe(400);
 });
 
+// ── Revue de la facture par le contrôle de gestion (dernière garde avant export) ──
+
+test('revue facture : DAF valide la facture déposée (→ 200, invoice_reviewed_at posé)', async () => {
+  const { app, id, db } = await seed('approved', { invoicePath: 'inv.pdf' });
+  const res = await req(app, 'POST', `/api/statements/${id}/invoice/approve`, DAF);
+  expect(res.status).toBe(200);
+  const [row] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, id));
+  expect(row.invoiceReviewedAt).not.toBeNull();
+});
+
+test('revue facture : refusé sans facture déposée (→ 400)', async () => {
+  const { app, id } = await seed('approved');   // pas d'invoicePath
+  expect((await req(app, 'POST', `/api/statements/${id}/invoice/approve`, DAF)).status).toBe(400);
+});
+
+test('revue facture : sans fees.control (manager) est refusé (→ 403)', async () => {
+  const { app, id } = await seed('approved', { invoicePath: 'inv.pdf' });
+  expect((await req(app, 'POST', `/api/statements/${id}/invoice/approve`, MGR)).status).toBe(403);
+});
+
+test('revue facture : DAF rejette la facture (efface le fichier + motif, reste approved)', async () => {
+  const { app, id, db } = await seed('approved', { invoicePath: 'inv.pdf', invoiceReviewedAt: '2026-07-01T00:00:00Z' });
+  const res = await req(app, 'POST', `/api/statements/${id}/invoice/reject`, DAF, { comment: 'mauvais SIREN' });
+  expect(res.status).toBe(200);
+  const [row] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, id));
+  expect(row.status).toBe('approved');
+  expect(row.invoicePath).toBeNull();          // le commercial devra re-déposer
+  expect(row.invoiceReviewedAt).toBeNull();
+  expect(row.disputeComment).toBe('mauvais SIREN');
+});
+
+test('revue facture : un (re)dépôt de facture remet la revue à zéro', async () => {
+  const backend = {
+    store:    async () => 'invoices/42.pdf',
+    analyze:  async () => ({ match: true, success: true, statementTotal: 100, discrepancies: [], invoiceTotals: { totalHt: 100, tva: null, totalTtc: null } }),
+    retrieve: async () => null,
+  } as unknown as InvoiceBackend;
+  const { app, db } = makeApp({ invoiceBackend: backend });
+  const [s] = await db.insert(commissionStatements).values(
+    { commercialId: 42, commercialName: 'C', idAffiliate: 0, status: 'approved', total: 100, invoiceReviewedAt: '2026-07-01T00:00:00Z' },
+  ).returning();
+  const form = new FormData();
+  form.append('file', new File(['%PDF-1.4'], 'f.pdf', { type: 'application/pdf' }));
+  const res = await app.request(`/api/statements/${s.id}/invoice`, { method: 'POST', headers: { Authorization: `Bearer ${COMMERCIAL}` }, body: form }, { AUTH_MODE: 'dev' });
+  expect(res.status).toBe(200);
+  const [row] = await db.select().from(commissionStatements).where(eq(commissionStatements.id, s.id));
+  expect(row.invoicePath).toBe('invoices/42.pdf');
+  expect(row.invoiceReviewedAt).toBeNull();     // re-revue obligatoire
+});
+
 // ── 2e contrôle DAF (accepted → approved | contested[daf]) + revalidation routée ──
 
 test('approve : DAF valide au 2e contrôle (accepted → approved, → 200)', async () => {
@@ -142,9 +238,9 @@ test('approve : DAF valide au 2e contrôle (accepted → approved, → 200)', as
   expect(row.status).toBe('approved');
 });
 
-test('approve : un admin NON-DAF est refusé (→ 403)', async () => {
+test('approve : sans fees.control (manager) est refusé (→ 403)', async () => {
   const { app, id } = await seed('accepted');
-  expect((await req(app, 'PATCH', `/api/statements/${id}/approve`, ADMIN)).status).toBe(403);
+  expect((await req(app, 'PATCH', `/api/statements/${id}/approve`, MGR)).status).toBe(403);
 });
 
 test('approve : refusé si pas accepté (validated → 400)', async () => {

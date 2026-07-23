@@ -56,14 +56,13 @@ export function tok(claims: Record<string, unknown>): string {
   return `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}.sig`;
 }
 
-// Identités prêtes à l'emploi (claims décodés par claimsToIdentity côté back).
-export const ADMIN      = tok({ crmuser_id: 1, name: 'Admin',      role: 'admin', scope: 'all',      roles: ['admin'] });
-export const DAF        = tok({ crmuser_id: 1, name: 'DAF',        role: 'admin', scope: 'all',      roles: ['DAF'], canPay: true });
-export const MGR_AFF    = tok({ crmuser_id: 1, name: 'MgrAff',     role: 'admin', scope: 'affiliate', roles: ['manager-affilie'] });
-export const MGR_INT    = tok({ crmuser_id: 1, name: 'MgrInt',     role: 'admin', scope: 'internal',  roles: ['manager-interne'] });
-// Manager « nouveau modèle » : scopé par ses crmusers gérés (iso_crmusers_managers). Gère le 42.
-export const MGR        = tok({ crmuser_id: 1, name: 'Mgr',        role: 'admin', scope: 'managed',   roles: ['manager'], managed_crmusers: [42] });
-export const COMMERCIAL = tok({ crmuser_id: 42, name: 'Commercial', role: 'commercial', scope: 'all', roles: [] });
+// Identités prêtes à l'emploi (claims décodés par claimsToIdentity). Modèle PERMISSION-based :
+// `permissions` = axe action ('*' = super-admin) ; `managed_crmusers` = ownership (team lead).
+export const ADMIN      = tok({ crmuser_id: 1, name: 'Admin', permissions: ['*'] });   // super-admin (tout)
+export const DAF        = tok({ crmuser_id: 1, name: 'DAF',   permissions: ['fees.statements.manage', 'fees.control', 'fees.payments', 'fees.audit'] });
+// Manager : gère UNIQUEMENT ses crmusers (42), pas de control/payments/config.
+export const MGR        = tok({ crmuser_id: 1, name: 'Mgr',   permissions: ['fees.statements.manage'], managed_crmusers: [42] });
+export const COMMERCIAL = tok({ crmuser_id: 42, name: 'Commercial', permissions: [] });
 
 export function makeApp(over?: Partial<AppDeps>): { app: ReturnType<typeof buildApp>; db: Db } {
   const db = over?.db ?? makeTestDb();

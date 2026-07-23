@@ -3,7 +3,8 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { RuleSetRepository } from '../infrastructure/db/rule-set-repository';
 import type { HonoEnv } from '../middleware/auth';
-import { requireAdmin } from '../middleware/guards';
+import { requirePermission } from '../middleware/guards';
+import { PERM } from '../middleware/auth';
 import { ConditionSchema, normalizeConditions } from '../validation/schemas';
 
 const CreateRuleSetSchema = z.object({
@@ -19,7 +20,7 @@ const UpdateRuleSetSchema = CreateRuleSetSchema.partial();
 
 export function ruleSetsRouter(ruleSetRepo: RuleSetRepository) {
   const router = new Hono<HonoEnv>();
-  router.use(requireAdmin);
+  router.use(requirePermission(PERM.CONFIG));
 
   router.get('/', async (c) => {
     const sets = await ruleSetRepo.findAll();
