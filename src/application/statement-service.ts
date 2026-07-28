@@ -213,4 +213,5 @@ export class StatementService {
   forceValidateInvoice(id: number, vatEligible: boolean) { return this.statementRepo.forceValidateInvoice(id, vatEligible); }
   addFeeItem(id: number, input: FeeItemInput)   { return this.statementRepo.addFeeItem(id, input); }
   delete(id: number)                            { return this.statementRepo.delete(id); }
+  purge(id: number)                             { return this.statementRepo.purge(id); }
 }

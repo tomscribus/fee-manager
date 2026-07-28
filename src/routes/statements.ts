@@ -152,6 +152,16 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.body(null, 204);
   });
 
+  // Purge manuelle (outil PILOTE) : supprime un relevé + TOUTES ses fees, quel que soit
+  // son statut. Permission DÉDIÉE fees.purge (pas les droits manager) ; ownership global
+  // (pas de loadStatement — la perm suffit). Tracé en audit. À retirer post-pilote.
+  router.delete('/:id/purge', requirePermission(PERM.PURGE), async (c) => {
+    const id = Number(c.req.param('id'));
+    const res = await service.purge(id);
+    if (!res) return c.json({ error: 'Not found' }, 404);
+    return c.json({ purged: true, statementId: id, feesDeleted: res.feesDeleted }, 200);
+  });
+
   router.get('/:id/estimate-items', loadStatement, async (c) => {
     return c.json(await estimateItemsByProject(crm, c.get('statement')!), 200);
   });

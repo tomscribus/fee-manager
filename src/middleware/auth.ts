@@ -14,6 +14,9 @@ export const PERM = {
   CONFIG:     'fees.config',
   AUDIT:      'fees.audit',
   IMPERSONATE:'fees.impersonate',
+  // Purge manuelle d'un relevé + ses fees (outil PILOTE, temporaire). Permission dédiée
+  // pour la donner sans les droits manager ; ownership global (purge n'importe quel relevé).
+  PURGE:      'fees.purge',
 } as const;
 
 // Perms qui donnent l'ownership GLOBAL (voir/agir sur tout) : les rôles globaux admin/DAF.

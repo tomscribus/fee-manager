@@ -553,4 +553,21 @@ export class StatementRepository {
   async delete(id: number): Promise<boolean> {
     return deleteById(this.db, commissionStatements, commissionStatements.id, id);
   }
+
+  // Purge dédiée (outil pilote) : supprime EXPLICITEMENT les fees puis le relevé — quel
+  // que soit le statut — sans dépendre du cascade FK. Renvoie null si le relevé n'existe
+  // pas, sinon le nombre de fees supprimées.
+  async purge(id: number): Promise<{ feesDeleted: number } | null> {
+    const [row] = await this.db
+      .select({ id: commissionStatements.id })
+      .from(commissionStatements)
+      .where(eq(commissionStatements.id, id));
+    if (!row) return null;
+    const deletedFees = await this.db
+      .delete(feeItems)
+      .where(eq(feeItems.statementId, id))
+      .returning({ id: feeItems.id });
+    await this.db.delete(commissionStatements).where(eq(commissionStatements.id, id));
+    return { feesDeleted: deletedFees.length };
+  }
 }
