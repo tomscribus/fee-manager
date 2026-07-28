@@ -4,7 +4,7 @@
 // Deux axes : PERMISSION (action, via requirePermission) + OWNERSHIP (canManage, CRM).
 import { test, expect } from 'bun:test';
 import { commissionStatements } from '../infrastructure/db/schema';
-import { makeApp, req, body, ADMIN, DAF, MGR, COMMERCIAL, tok } from '../test-helpers/harness';
+import { makeApp, req, body, ADMIN, DAF, MGR, CONTROLLER, PAYER, COMMERCIAL, tok } from '../test-helpers/harness';
 import type { Db } from '../infrastructure/db/client';
 
 const OTHER_COMMERCIAL = tok({ crmuser_id: 77, name: 'Autre', permissions: [] });
@@ -49,6 +49,39 @@ test('paiements : sans fees.payments → 403 ; DAF → OK', async () => {
   expect((await req(app, 'GET',  '/api/payments/pending',   MGR)).status).toBe(403);
   expect((await req(app, 'GET',  '/api/payments/pending',   DAF)).status).toBe(200);
   expect((await req(app, 'POST', '/api/payments/mark-paid', DAF, { statementIds: [1] })).status).not.toBe(403);
+});
+
+// Scission fee controller / fee payer (remplace le DAF combiné). Chacun a l'ownership
+// global (voit tous les relevés) mais des ACTIONS disjointes, et NI l'un NI l'autre ne
+// peut agir comme un commercial (accept) ou faire les actions manager (validate/edit).
+test('fee controller : voit tous les relevés (ownership) mais pas les actions manager/paiement', async () => {
+  const { app, s1Id, s2Id } = await setup();
+  // Ownership global : la liste n'est PAS filtrée (voit s1 crmuser 42 ET s2 crmuser 99).
+  const list = await body<{ id: number }[]>(await req(app, 'GET', '/api/statements', CONTROLLER));
+  expect(list.map(s => s.id).sort()).toEqual([s1Id, s2Id].sort());
+  // Peut ouvrir n'importe quel relevé (loadStatement/canManage OK).
+  expect((await req(app, 'GET', `/api/statements/${s2Id}`, CONTROLLER)).status).toBe(200);
+  // 2e contrôle = SA permission (pas 403 pour raison de perm/ownership).
+  expect((await req(app, 'PATCH', `/api/statements/${s1Id}/approve`, CONTROLLER)).status).not.toBe(403);
+  // MAIS : pas d'actions manager (validate/status, edit) → fees.statements.manage requise.
+  expect((await req(app, 'PATCH', `/api/statements/${s2Id}/status`, CONTROLLER, { status: 'validated' })).status).toBe(403);
+  expect((await req(app, 'POST',  `/api/statements/${s2Id}/fee-items`, CONTROLLER, { label: 'x', amount: 10 })).status).toBe(403);
+  // Pas de paiement (fees.payments requise).
+  expect((await req(app, 'POST',  '/api/payments/mark-paid', CONTROLLER, { statementIds: [s1Id] })).status).toBe(403);
+  // Pas d'action COMMERCIALE (accept) : back-office → requireCommercial 403.
+  expect((await req(app, 'PATCH', `/api/statements/${s1Id}/accept`, CONTROLLER)).status).toBe(403);
+});
+
+test('fee payer : paiement OK + ownership, mais PAS le 2e contrôle ni les actions manager', async () => {
+  const { app, s1Id, s2Id } = await setup();
+  expect((await req(app, 'GET',  '/api/payments/pending', PAYER)).status).toBe(200);
+  expect((await req(app, 'POST', '/api/payments/mark-paid', PAYER, { statementIds: [s1Id] })).status).not.toBe(403);
+  // Contrôle = PAS sa permission.
+  expect((await req(app, 'PATCH', `/api/statements/${s1Id}/approve`, PAYER)).status).toBe(403);
+  // Actions manager non plus.
+  expect((await req(app, 'PATCH', `/api/statements/${s2Id}/status`, PAYER, { status: 'validated' })).status).toBe(403);
+  // Ni action commerciale.
+  expect((await req(app, 'PATCH', `/api/statements/${s1Id}/accept`, PAYER)).status).toBe(403);
 });
 
 // commissions/live : le manager y accède pour SES crmusers gérés (ownership), pas les autres.

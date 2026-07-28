@@ -62,6 +62,10 @@ export const ADMIN      = tok({ crmuser_id: 1, name: 'Admin', permissions: ['*']
 export const DAF        = tok({ crmuser_id: 1, name: 'DAF',   permissions: ['fees.statements.manage', 'fees.control', 'fees.payments', 'fees.audit'] });
 // Manager : gère UNIQUEMENT ses crmusers (42), pas de control/payments/config.
 export const MGR        = tok({ crmuser_id: 1, name: 'Mgr',   permissions: ['fees.statements.manage'], managed_crmusers: [42] });
+// Rôles scindés (remplacent le DAF combiné) : fee controller = 2e contrôle seul,
+// fee payer = paiement seul. Les deux ont l'ownership global (voient tous les relevés).
+export const CONTROLLER = tok({ crmuser_id: 1, name: 'Fee controller', permissions: ['fees.control'] });
+export const PAYER      = tok({ crmuser_id: 1, name: 'Fee payer', permissions: ['fees.payments'] });
 export const COMMERCIAL = tok({ crmuser_id: 42, name: 'Commercial', permissions: [] });
 
 export function makeApp(over?: Partial<AppDeps>): { app: ReturnType<typeof buildApp>; db: Db } {

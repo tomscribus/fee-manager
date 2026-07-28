@@ -18,7 +18,10 @@ export const PERM = {
 
 // Perms qui donnent l'ownership GLOBAL (voir/agir sur tout) : les rôles globaux admin/DAF.
 // L'admin n'est PAS team lead : son « tout » vient de sa permission, pas d'un managed vide.
-const ALL_SCOPE_PERMS = ['*', PERM.CONFIG, PERM.PAYMENTS] as const;
+// Perms qui donnent l'ownership sur TOUS les relevés (pas de restriction managed_crmusers) :
+// super-admin, config, paiement (fee payer) ET contrôle (fee controller — il doit voir/
+// contrôler tous les relevés). Le manager (fees.statements.manage seul) reste scopé.
+const ALL_SCOPE_PERMS = ['*', PERM.CONFIG, PERM.PAYMENTS, PERM.CONTROL] as const;
 
 export type Identity = {
   id:     number;
