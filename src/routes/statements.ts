@@ -6,7 +6,7 @@ import type { StatementService } from '../application/statement-service';
 import { estimateItemsByProject } from '../application/estimate-items-service';
 import { enrichItems } from '../application/enrich';
 import { canManage, isBackOffice, PERM, type HonoEnv } from '../middleware/auth';
-import { requirePermission, requireCommercial, FORBIDDEN } from '../middleware/guards';
+import { requirePermission, requireAnyPermission, requireCommercial, FORBIDDEN } from '../middleware/guards';
 import { canTransition, isEditable, ADMIN_SETTABLE_STATUSES } from '../domain/statement-status';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
@@ -24,6 +24,15 @@ export type InvoiceBackend = {
 // ne change pas QUI est candidat (= qui a des devis installés).
 let candidatesCache: { at: number; data: number[] } | null = null;
 const CANDIDATES_TTL_MS = 5 * 60 * 1000;
+
+// Clôture mensuelle : mois 'YYYY-MM' → dernier jour du mois 'YYYY-MM-DD' (borne haute cumulative
+// passée au service). Absent = pas de borne (rétro-compatible ; le défaut « mois précédent » est
+// posé côté UI). `new Date(y, m, 0)` = jour 0 du mois suivant = dernier jour du mois voulu.
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function monthEndDate(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
 
 export function statementsRouter(service: StatementService, crm: CrmClient, invoiceBackend: InvoiceBackend, billingRepo: BillingRepository) {
   const router = new Hono<HonoEnv>();
@@ -71,6 +80,15 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     return c.json(statement ? await estimateItemsByProject(crm, statement) : {}, 200);
   });
 
+  // Prévisionnel du commercial : TOUTES ses commissions éligibles pas encore validées/payées
+  // (cumulatif « à ce jour », le feed ne renvoyant jamais de commissionnement futur). LECTURE
+  // SEULE — aucun relevé créé. Le front groupe par mois. Estimation non validée (l'admin peut
+  // ajuster) → affichée « sous réserve de validation ».
+  router.get('/preview', requireCommercial, async (c) => {
+    const { items, total } = await service.previewCommissions(c.get('identity').id);
+    return c.json({ total, items }, 200);
+  });
+
   // ── Statement list / create ───────────────────────────────────────────────
 
   router.get('/', async (c) => {
@@ -89,14 +107,15 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       crmuser_id:   z.number(),
       name:         z.string().min(1),
       id_affiliate: z.number().optional(),   // population (0 interne, >0 affilié) → périmètre + filtrage
+      month:        z.string().regex(MONTH_RE).optional(),   // clôture 'YYYY-MM' → borne fin de mois
     })),
     requirePermission(PERM.STATEMENTS),
     async (c) => {
-      const { crmuser_id, name, id_affiliate = 0 } = c.req.valid('json');
+      const { crmuser_id, name, id_affiliate = 0, month } = c.req.valid('json');
       if (!canManage(c.get('identity'), { commercialId: crmuser_id })) return c.json(FORBIDDEN, 403);
-      const st = await service.generateForPerson(crmuser_id, name, id_affiliate);
-      // null = aucune commission → pas de relevé créé (skip).
-      return c.json(st, st ? 201 : 200);
+      const { statement, created } = await service.generateForPerson(crmuser_id, name, id_affiliate, month ? monthEndDate(month) : undefined);
+      // 201 = nouveau relevé ; 200 = déjà ouvert (renvoyé tel quel) ou null (rien d'éligible).
+      return c.json(statement, statement && created ? 201 : 200);
     },
   );
 
@@ -124,13 +143,19 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
       people: z.array(z.object({
         crmuser_id: z.number(), name: z.string().min(1), id_affiliate: z.number().optional(),
       })).min(1).max(200),
+      month: z.string().regex(MONTH_RE).optional(),   // clôture 'YYYY-MM' → borne commune au lot
     })),
     requirePermission(PERM.STATEMENTS),
     async (c) => {
       const identity = c.get('identity');
+      const { people: rawPeople, month } = c.req.valid('json');
       // On ne génère que les gens du périmètre du manager (silencieusement filtré).
-      const people = c.req.valid('json').people.filter(p => canManage(identity, { commercialId: p.crmuser_id }));
-      const tally = await service.generateBatch(people.map(p => ({ crmuserId: p.crmuser_id, name: p.name, idAffiliate: p.id_affiliate ?? 0 })));
+      const people = rawPeople.filter(p => canManage(identity, { commercialId: p.crmuser_id }));
+      const tally = await service.generateBatch(
+        people.map(p => ({ crmuserId: p.crmuser_id, name: p.name, idAffiliate: p.id_affiliate ?? 0 })),
+        8,
+        month ? monthEndDate(month) : undefined,
+      );
       return c.json(tally, 200);
     },
   );
@@ -346,12 +371,12 @@ export function statementsRouter(service: StatementService, crm: CrmClient, invo
     },
   );
 
-  // Aide à la revue admin : coche « lu/vérifié » sur une ligne (indicatif, n'affecte
-  // ni le montant ni le total).
+  // Aide à la revue : coche « lu/vérifié » sur une ligne (indicatif, n'affecte ni le montant
+  // ni le total). Posée par le MANAGER (à valider/contesté) OU le FEE CONTROLLER (2e contrôle).
   router.patch(
     '/:id/fee-items/:itemId/reviewed',
     zValidator('json', z.object({ reviewed: z.boolean() })),
-    requirePermission(PERM.STATEMENTS),
+    requireAnyPermission(PERM.STATEMENTS, PERM.CONTROL),
     loadStatement,
     async (c) => {
       const loaded = c.get('statement')!;

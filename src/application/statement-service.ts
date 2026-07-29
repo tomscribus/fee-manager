@@ -34,9 +34,22 @@ export class StatementService {
     return { url: url.toString(), dataSourceId: source.id };
   }
 
+  // Date de commissionnement d'un devis, pour la BORNE de clôture mensuelle. PV/PAC = pose ;
+  // ITE = la plus tardive de (accord mairie, acompte) — le mois où les DEUX conditions sont
+  // réunies (cf. spéc §1/§4). Distinct de la date d'AFFICHAGE (acompte-first, voir map ci-dessous).
+  private commissioningBound(item: { data: Record<string, unknown>; categories?: string[] }): string | undefined {
+    const pose = cleanDate(item.data['installation_date']);
+    if (!(item.categories ?? []).includes('ITE')) return pose;
+    const mairie  = item.data['accord_mairie'] ? cleanDate(item.data['permit_date'])  : undefined;
+    const acompte = item.data['acompte_paye']  ? cleanDate(item.data['acompte_date']) : undefined;
+    const both = mairie && acompte ? (mairie > acompte ? mairie : acompte) : undefined;
+    return both ?? acompte ?? mairie ?? pose;
+  }
+
   private async computeLiveItems(
     crmuserId: number,
     excludeStatuses?: StatementStatus[],
+    upTo?: string,   // clôture mensuelle : borne haute (fin du mois clôturé, 'YYYY-MM-DD') ; absente = pas de borne
   ): Promise<FeeItemInput[]> {
     const [accountedIds, feed] = await Promise.all([
       this.statementRepo.getAccountedProjectIds(crmuserId, excludeStatuses),
@@ -45,16 +58,40 @@ export class StatementService {
     if (!feed) return [];
     const items = await this.engine.run(feed.url, feed.dataSourceId);
     return items
-      // On garde les devis déjà couverts par une règle même à commission 0 (le moteur
-      // les « consomme ») : ils deviendront des lignes payable=false (cachées) pour ne
-      // PAS réapparaître au cycle suivant. On exclut juste les devis déjà comptés.
       .filter(item => {
+        // Exclut les devis déjà comptés (déjà sur un relevé). On garde les devis « consommés »
+        // à commission 0 (payable=false, cachés) pour ne PAS les régénérer au cycle suivant.
         const estimateId = item.data['id'] as number | undefined;
-        return estimateId == null || !accountedIds.has(estimateId);
+        if (estimateId != null && accountedIds.has(estimateId)) return false;
+        // Borne de clôture : un devis dont la date de commissionnement dépasse la fin du mois
+        // clôturé est écarté AVANT toute persistance → jamais consommé → rattrapé au run suivant
+        // (borne cumulative). Un devis sans date exploitable est conservé (on ne perd rien).
+        if (upTo) {
+          const d = this.commissioningBound(item);
+          if (d && d > upTo) return false;
+        }
+        return true;
       })
       .map(item => {
         const estimateId   = item.data['id'] as number | undefined;
         const estimateName = String(item.data['name'] ?? item.data['id'] ?? '');
+        // Date d'éligibilité affichée sous la ligne. PV/PAC = pose du projet. ITE = accord mairie
+        // + acompte (jamais la pose) : l'éligibilité exige les DEUX, donc on montre la date
+        // d'ACOMPTE (l'événement pertinent). « Accord mairie » n'apparaît qu'en dernier recours,
+        // pour les rares acomptes payés mais saisis SANS date (0000-00-00 côté CRM) : la ligne a
+        // alors au moins la date mairie plutôt que rien. Sinon repli sur la pose.
+        const pose = cleanDate(item.data['installation_date']);
+        let installDate = pose;
+        let installDateKind: 'pose' | 'mairie' | 'acompte' | undefined = pose ? 'pose' : undefined;
+        if ((item.categories ?? []).includes('ITE')) {
+          const mairie  = item.data['accord_mairie'] ? cleanDate(item.data['permit_date'])  : undefined;
+          const acompte = item.data['acompte_paye']  ? cleanDate(item.data['acompte_date']) : undefined;
+          const [d, kind]: [string | undefined, 'mairie' | 'acompte' | undefined] =
+              acompte ? [acompte, 'acompte']   // cas normal : acompte daté
+            : mairie  ? [mairie, 'mairie']      // acompte payé mais non daté → repli mairie
+            :           [undefined, undefined];
+          if (d) { installDate = d; installDateKind = kind; }
+        }
         // Libellé lisible « Catégorie · Offre · Puissance » (ex. « PV · Offre Groupe Verlaine ·
         // 7 kWc ») au lieu du n° de devis ; le n° reste visible via dealProjectId.
         return {
@@ -70,7 +107,8 @@ export class StatementService {
           rulesDetail:    item.rules,
           quoteRef:      (item.data['quote_ref'] as string | undefined) ?? undefined,
           quoteDate:     cleanDate(item.data['quote_date']),
-          installDate:   cleanDate(item.data['installation_date']),
+          installDate,
+          installDateKind,
           contactId:     (item.data['contact_id'] as number | undefined) ?? undefined,
           categories:    item.categories,
         };
@@ -100,26 +138,33 @@ export class StatementService {
   //
   // Pour repartir d'un calcul neuf, l'admin supprime explicitement le relevé en
   // cours puis régénère (action volontaire, jamais accidentelle).
-  async generateForPerson(crmuserId: number, name: string, idAffiliate = 0): Promise<StatementWithItems | null> {
-    // Un relevé en cours (à valider OU refusé) = travail admin figé : on n'en crée
+  // Renvoie `{ statement, created }` : `created=false` quand on RENVOIE un relevé déjà ouvert
+  // (no-op idempotent) au lieu d'en créer un. Indispensable pour ne pas compter un relevé
+  // pré-existant comme « généré » (ex. générer un 2e mois sans avoir clôturé le 1er).
+  async generateForPerson(crmuserId: number, name: string, idAffiliate = 0, upTo?: string): Promise<{ statement: StatementWithItems | null; created: boolean }> {
+    // Mois de référence de CE run (borne 'YYYY-MM-DD' → 'YYYY-MM'). Le garde-fou « un seul
+    // ouvert » est scopé À CE MOIS : un relevé de juillet encore ouvert ne bloque pas août.
+    const closingMonth = upTo ? upTo.slice(0, 7) : null;
+    // Un relevé en cours (à valider OU refusé) POUR CE MOIS = travail admin figé : on n'en crée
     // pas un second à côté. Les nouvelles commissions seront captées au cycle suivant.
-    const existing = await this.statementRepo.findOpenStatementForCommercial(crmuserId);
-    if (existing) return existing;
+    const existing = await this.statementRepo.findOpenStatementForCommercial(crmuserId, closingMonth);
+    if (existing) return { statement: existing, created: false };
 
-    const liveItems = await this.computeLiveItems(crmuserId);
+    const liveItems = await this.computeLiveItems(crmuserId, undefined, upTo);
     // Pas de commission PAYABLE → pas de relevé (évite les relevés vides). Un devis
     // « consommé » seul (commission ≤ 0, sans aucune ligne payable à côté) n'est donc
     // pas persisté : il attendra un cycle où la personne a au moins une vraie commission.
-    if (!liveItems.some(i => i.payable !== false)) return null;
+    if (!liveItems.some(i => i.payable !== false)) return { statement: null, created: false };
     try {
-      return await this.statementRepo.create(crmuserId, name, liveItems, idAffiliate);
+      const statement = await this.statementRepo.create(crmuserId, name, liveItems, idAffiliate, closingMonth);
+      return { statement, created: true };
     } catch (err) {
-      // Course : une génération concurrente (re-clic, cron qui chevauche) a créé le
-      // relevé ouvert entre notre check (l.98) et notre insert. L'index unique partiel
-      // l'a bloqué → on renvoie le gagnant (idempotent, AUCUN doublon ni double-compte).
+      // Course : une génération concurrente (re-clic, cron qui chevauche) a créé le relevé
+      // ouvert DU MÊME MOIS entre notre check et notre insert. L'index unique partiel (commercial,
+      // mois) l'a bloqué → on renvoie le gagnant (idempotent, AUCUN doublon ni double-compte).
       if (err instanceof Error && /UNIQUE constraint failed/i.test(err.message)) {
-        const winner = await this.statementRepo.findOpenStatementForCommercial(crmuserId);
-        if (winner) return winner;
+        const winner = await this.statementRepo.findOpenStatementForCommercial(crmuserId, closingMonth);
+        if (winner) return { statement: winner, created: false };
       }
       throw err;
     }
@@ -131,8 +176,11 @@ export class StatementService {
   async generateBatch(
     targets: { crmuserId: number; name: string; idAffiliate?: number }[],
     concurrency = 8,
-  ): Promise<{ created: number; skipped: number; failed: number; failures: { crmuserId: number; name: string; error: string }[] }> {
-    const tally = { created: 0, skipped: 0, failed: 0 };
+    upTo?: string,   // clôture mensuelle : borne haute commune à tout le lot (fin du mois clôturé)
+  ): Promise<{ created: number; existing: number; skipped: number; failed: number; failures: { crmuserId: number; name: string; error: string }[] }> {
+    // created = nouveaux relevés ; existing = relevé déjà ouvert renvoyé tel quel (à clôturer
+    // avant d'en générer un autre) ; skipped = rien d'éligible (0 commission).
+    const tally = { created: 0, existing: 0, skipped: 0, failed: 0 };
     // On garde QUI a échoué (pas juste un compteur) : un run de paiement ne doit
     // pas droper des commerciaux en silence — l'admin doit pouvoir relancer le set.
     const failures: { crmuserId: number; name: string; error: string }[] = [];
@@ -141,8 +189,8 @@ export class StatementService {
       while (i < targets.length) {
         const t = targets[i++];
         try {
-          const st = await this.generateForPerson(t.crmuserId, t.name, t.idAffiliate ?? 0);
-          tally[st ? 'created' : 'skipped']++;
+          const r = await this.generateForPerson(t.crmuserId, t.name, t.idAffiliate ?? 0, upTo);
+          tally[r.created ? 'created' : r.statement ? 'existing' : 'skipped']++;
         } catch (err) {
           tally.failed++;
           const msg = err instanceof Error ? err.message : String(err);
@@ -184,6 +232,22 @@ export class StatementService {
   async pendingCommissions(crmuserId: number): Promise<FeeItemInput[]> {
     const items = await this.computeLiveItems(crmuserId, ['generated', 'validated', 'accepted', 'paid']);
     return items.filter(i => i.payable !== false);
+  }
+
+  // PRÉVISIONNEL du commercial (lecture seule, AUCUNE persistance) : ses commissions qui
+  // deviendraient éligibles d'ici la fin du mois `upTo`, hors celles déjà ENGAGÉES (validé /
+  // accepté / en paiement / payé). On n'exclut PAS `generated`/`contested` : le commercial voit
+  // ce qui « arrive » même si l'admin a un brouillon en cours (qu'il ne voit pas). Montants
+  // NON validés → à présenter comme estimation sous réserve.
+  async previewCommissions(crmuserId: number, upTo?: string): Promise<{ items: FeeItemInput[]; total: number }> {
+    // Exclut tout devis déjà sur un relevé SAUF `generated` : `generated` est le seul statut
+    // invisible du commercial → il doit rester dans « à venir » (pas de trou pendant la revue
+    // admin). Tous les autres (validated/contested/accepted/approved/paying/paid) sont visibles
+    // dans « Relevés » → on les retire du prévisionnel pour éviter le double affichage.
+    const items = (await this.computeLiveItems(crmuserId, ['validated', 'contested', 'accepted', 'approved', 'paying', 'paid'], upTo))
+      .filter(i => i.payable !== false);
+    const total = Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+    return { items, total };
   }
 
   // Persisted commission lines across statements (with their state), filterable.

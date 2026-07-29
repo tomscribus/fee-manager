@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { commissionStatements, billingInfo, feeItems } from '../infrastructure/db/schema';
 import type { StatementStatus } from '../domain/statement-status';
 import type { InvoiceBackend } from './statements';
-import { makeApp, req, body, COMMERCIAL, ADMIN, DAF, MGR } from '../test-helpers/harness';
+import { makeApp, req, body, COMMERCIAL, ADMIN, DAF, MGR, CONTROLLER } from '../test-helpers/harness';
 
 // Relevé seedé dans un statut donné, propriété du commercial 42 (COMMERCIAL).
 async function seed(status: StatementStatus, extra: Record<string, unknown> = {}) {
@@ -71,6 +71,27 @@ test('delete ligne : INTERDIT sur relevé validé (non éditable → 400)', asyn
   const { app, id, db } = await seed('validated');
   const [it] = await db.insert(feeItems).values({ statementId: id, type: 'manual', label: 'L', amount: 500, payable: true }).returning();
   expect((await req(app, 'DELETE', `/api/statements/${id}/fee-items/${it.id}`, MGR)).status).toBe(400);
+});
+
+// Bug 1 : le FEE CONTROLLER (fees.control, sans manage) doit pouvoir cocher « vérifié »
+// à son 2e contrôle (sinon 403 → l'update optimiste du front se décoche aussitôt).
+test('reviewed : le fee controller peut cocher une ligne (200, pas 403)', async () => {
+  const { app, id, db } = await seed('accepted');
+  const [it] = await db.insert(feeItems).values({ statementId: id, type: 'rule_commission', label: 'L', amount: 500, payable: true }).returning();
+  const res = await req(app, 'PATCH', `/api/statements/${id}/fee-items/${it.id}/reviewed`, CONTROLLER, { reviewed: true });
+  expect(res.status).toBe(200);
+  const [row] = await db.select().from(feeItems).where(eq(feeItems.id, it.id));
+  expect(row.reviewed).toBe(true);
+});
+
+// Bug 2 : après un refus DAF puis revalidation manager (→ accepted), les coches doivent
+// repartir de ZÉRO pour le fee controller (elles ne doivent pas hériter de la revue du manager).
+test('reviewed : la revalidation remet les coches à zéro (retour manager → controller)', async () => {
+  const { app, id, db } = await seed('contested', { contestedBy: 'daf' });
+  const [it] = await db.insert(feeItems).values({ statementId: id, type: 'rule_commission', label: 'L', amount: 500, payable: true, reviewed: true }).returning();
+  expect((await req(app, 'PATCH', `/api/statements/${id}/revalidate`, MGR)).status).toBe(200);
+  const [row] = await db.select().from(feeItems).where(eq(feeItems.id, it.id));
+  expect(row.reviewed).toBe(false);   // coches réinitialisées pour le 2e contrôle
 });
 
 test('refuse LIGNE À LIGNE : montant proposé + motif stockés sur la ligne, effacés à la revalidation', async () => {

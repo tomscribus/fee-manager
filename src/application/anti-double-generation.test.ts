@@ -24,3 +24,20 @@ test('après validation (sort de « ouvert »), une nouvelle génération est pe
   const s2 = await repo.create(8, 'X', [item('b', 20)]);     // OK : plus de relevé ouvert
   expect(s2.id).not.toBe(s1.id);
 });
+
+// Clôture mensuelle : le garde-fou est PAR (commercial, mois). Deux mois peuvent être ouverts
+// en même temps ; deux relevés ouverts du MÊME mois sont bloqués.
+test('deux mois différents ouverts en même temps = OK', async () => {
+  const { db } = makeApp();
+  const repo = new StatementRepository(db);
+  const juil = await repo.create(9, 'X', [item('a', 10)], 0, '2026-07');
+  const aout = await repo.create(9, 'X', [item('b', 20)], 0, '2026-08');   // août pas bloqué par juillet ouvert
+  expect(aout.id).not.toBe(juil.id);
+});
+
+test('deux relevés ouverts du MÊME mois = rejeté (UNIQUE)', async () => {
+  const { db } = makeApp();
+  const repo = new StatementRepository(db);
+  await repo.create(9, 'X', [item('a', 10)], 0, '2026-07');
+  expect(repo.create(9, 'X', [item('b', 20)], 0, '2026-07')).rejects.toThrow(/UNIQUE/i);
+});

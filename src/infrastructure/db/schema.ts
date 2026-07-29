@@ -205,16 +205,21 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // (la facture a été émise — et OCR-vérifiée — en TTC ou HT selon ce statut).
   vatEligible: integer("vat_eligible", { mode: "boolean" }),
   total: moneyCents("total").notNull().default(0), // stocké en centimes, exposé en euros
+  // Mois de clôture (référence) 'YYYY-MM' posé à la génération = borne cumulative choisie.
+  // Distinct de la période des lignes (qui peut déborder à cause du rattrapage). Null pour les
+  // relevés générés sans mois (ancien comportement / génération non bornée).
+  closingMonth: text("closing_month"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
 }, (t) => ({
   commercialStatusIdx: index("idx_statements_commercial_status").on(t.commercialId, t.status),
   // Anti-double-génération : AU PLUS UN relevé « ouvert » (generated/contested) par
-  // commercial. Garde-fou DB contre la course check-then-create de generateForPerson
-  // (deux générations concurrentes → un seul relevé, l'autre rejeté en UNIQUE).
+  // (commercial, MOIS de clôture). Clôture mensuelle : juillet et août sont indépendants
+  // (août n'est pas bloqué par juillet ouvert). ifnull('') = « un seul ouvert non borné »
+  // pour les relevés sans mois (legacy). Garde-fou DB contre la course check-then-create.
   oneOpenPerCommercial: uniqueIndex("idx_one_open_statement_per_commercial")
-    .on(t.commercialId)
+    .on(t.commercialId, sql`ifnull(${t.closingMonth}, '')`)
     .where(sql`${t.status} in ('generated','contested')`),
 }));
 
@@ -284,7 +289,11 @@ export const feeItems = sqliteTable("fee_items", {
   >(),
   quoteRef: text("quote_ref"),
   quoteDate: text("quote_date"),
+  // Date d'ÉLIGIBILITÉ affichée sous la ligne. Pour PV/PAC = pose du projet ; pour l'ITE =
+  // accord mairie + acompte (donc PAS la pose). `installDateKind` dit laquelle : 'pose' |
+  // 'mairie' | 'acompte' (null pour les lignes générées avant l'ajout du champ → « Pose »).
   installDate: text("install_date"),
+  installDateKind: text("install_date_kind"),
   contactId: integer("contact_id"),
   contactName: text("contact_name"),
   categories: text("categories", { mode: "json" }).$type<string[]>(),
@@ -321,6 +330,33 @@ export const auditLog = sqliteTable("audit_log", {
     .default(sql`(datetime('now'))`),
 }, (t) => ({
   createdIdx: index("idx_audit_created").on(t.createdAt),
+}));
+
+// Portefeuille d'AVANCES par commercial, tenu en GRAND-LIVRE (une ligne = un mouvement) :
+//   amount > 0  → avance accordée au commercial (le DAF lui verse une avance)
+//   amount < 0  → prélèvement sur cette avance, au paiement d'un relevé
+// Le « portefeuille » n'est PAS une entité : c'est le SOLDE = SUM(amount) du commercial
+// (positif = avance restant à récupérer). Le reliquat roule donc tout seul d'un paiement au
+// suivant. Le RELEVÉ n'est jamais modifié : l'avance réduit le CASH viré (montant SEPA), pas
+// la commission due — sinon on brouille « ce qui est gagné » et « ce qui est versé ».
+export const advances = sqliteTable("advances", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  crmuserId: integer("crmuser_id").notNull(),
+  // Dénormalisé (comme commission_statements) : reste lisible même si le CRM change.
+  commercialName: text("commercial_name").notNull(),
+  label: text("label").notNull(),
+  amount: moneyCents("amount").notNull(),   // centimes SIGNÉS (cf. ci-dessus)
+  // Posé UNIQUEMENT sur un prélèvement (null pour une avance accordée, qui est libre) : dit de
+  // quel paiement il est né → traçabilité, et permet de RELÂCHER le prélèvement si le virement
+  // est annulé (revert paying → approved), sinon l'avance serait consommée sans virement.
+  statementId: integer("statement_id"),
+  createdBy: integer("created_by"),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+}, (t) => ({
+  crmuserIdx:   index("idx_advances_crmuser").on(t.crmuserId),
+  statementIdx: index("idx_advances_statement").on(t.statementId),
 }));
 
 export const commissionStatementsRelations = relations(

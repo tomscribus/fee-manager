@@ -9,6 +9,7 @@ import type { CrmClient } from '../infrastructure/crm-client';
 import type { StatementStatus } from '../domain/statement-status';
 import { buildSepaXml, newSepaBatchId, type SepaDebtor, type SepaPayment } from '../application/sepa';
 import { round2, TVA_RATE } from '../lib/money';
+import type { AdvanceRepository } from '../infrastructure/db/advance-repository';
 
 type PayableRow = {
   id: number; commercialId: number; commercialName: string;
@@ -25,7 +26,7 @@ type PayableRow = {
 //   paying   → [rejet banque] → accepted (revert)
 // L'export ne pioche QUE dans `accepted` → un relevé déjà exporté (paying) ne peut plus
 // repartir. Le re-téléchargement rejoue le MÊME lot (même MsgId) sans nouvel export.
-export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor, crm: CrmClient) {
+export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor, crm: CrmClient, advanceRepo: AdvanceRepository) {
   const router = new Hono<HonoEnv>();
 
   // Paiements = permission fees.payments (rôle global DAF, ownership sur tout).
@@ -66,12 +67,19 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   });
 
   // Fichier SEPA d'un ensemble de lignes (triées par id pour un EndToEndId stable) et d'un lot.
-  function sepaResponse(rows: PayableRow[], batch: { msgId: string; at: Date }): Response {
-    const payments: SepaPayment[] = [...rows].sort((a, b) => a.id - b.id).map(r => ({
+  // `deducted` = prélèvement d'avance par relevé : le virement part DIMINUÉ d'autant. Une ligne
+  // intégralement absorbée (net 0) est exclue du fichier — la banque rejette un InstdAmt ≤ 0 —
+  // mais reste basculée en `paying` : elle est réglée par compensation de l'avance.
+  function sepaResponse(rows: PayableRow[], batch: { msgId: string; at: Date }, deducted?: Map<number, number>): Response {
+    const payments: SepaPayment[] = [...rows]
+      .sort((a, b) => a.id - b.id)
+      .map(r => ({ row: r, net: round2(r.amount - (deducted?.get(r.id) ?? 0)) }))
+      .filter(({ net }) => net > 0)
+      .map(({ row: r, net }) => ({
       name:       r.billingName || r.commercialName,
       iban:       r.iban as string,
       bic:        r.bic,
-      amount:     r.amount,
+      amount:     net,
       remittance: `Commission releve ${r.id} - ${r.billingName || r.commercialName}`,
     }));
     const xml = buildSepaXml(company, payments, batch);
@@ -85,25 +93,42 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   }
 
   // Liste : « à exporter » (accepted) + « envoyés à la banque » (paying, avec le lot).
+  // Chaque ligne porte le SOLDE d'avance du bénéficiaire (ce que le DAF peut prélever) et,
+  // pour les lots déjà partis, le prélèvement réellement appliqué.
   router.get('/pending', async (c) => {
     const identity = c.get('identity');
-    const [toExport, sending] = await Promise.all([
+    const [toExport, sending, balances] = await Promise.all([
       payableRows(identity, 'approved'),   // validés au 2e contrôle DAF — à exporter (facture attendue)
       payableRows(identity, 'paying'),
+      advanceRepo.balances(),
     ]);
+    const balanceOf = new Map(balances.map(b => [b.crmuserId, b.balance]));
+    const applied   = await advanceRepo.deductionsByStatement(sending.map(r => r.id));
     return c.json({
       company:  { name: company.name, configured: !!company.iban },
-      toExport: toExport.map(publicRow),
-      sending:  sending.map(r => ({ ...publicRow(r), sepa_batch_id: r.sepaBatchId, sepa_at: r.sepaAt })),
+      toExport: toExport.map(r => ({ ...publicRow(r), advance_balance: balanceOf.get(r.commercialId) ?? 0 })),
+      sending:  sending.map(r => ({
+        ...publicRow(r),
+        sepa_batch_id:    r.sepaBatchId,
+        sepa_at:          r.sepaAt,
+        advance_deducted: applied.get(r.id) ?? 0,
+      })),
     });
   });
 
   const idsSchema   = z.object({ statementIds: z.array(z.number().int().positive()).min(1) });
   const batchSchema = z.object({ batchId: z.string().min(1) });
+  // Export SEPA : le DAF peut joindre un prélèvement d'avance par relevé (montant > 0, en euros).
+  const sepaSchema  = idsSchema.extend({
+    deductions: z.array(z.object({
+      statementId: z.number().int().positive(),
+      amount:      z.number().positive(),
+    })).optional(),
+  });
 
   // Génère le fichier SEPA pour les relevés sélectionnés ET les bascule accepted → paying
   // (traçage du lot). Un relevé déjà exporté n'est plus `accepted` → jamais ré-exporté.
-  router.post('/sepa', zValidator('json', idsSchema), async (c) => {
+  router.post('/sepa', zValidator('json', sepaSchema), async (c) => {
     if (!company.iban || !company.bic) {
       return c.json({ error: "Compte débiteur de l'entreprise non configuré (COMPANY_IBAN/BIC)" }, 503);
     }
@@ -128,7 +153,47 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const exported = rows.filter(r => moved.has(r.id));
     if (exported.length === 0) return c.json({ error: 'Ces relevés ont déjà été exportés' }, 409);
 
-    return sepaResponse(exported, { msgId: batchId, at });
+    // Prélèvements d'avance demandés par le DAF, appliqués aux relevés RÉELLEMENT exportés.
+    // Chaque montant est plafonné par le SOLDE du commercial (suivi en cumulé : plusieurs
+    // relevés du même bénéficiaire ne peuvent pas prélever deux fois la même avance) ET par le
+    // montant du virement (on ne verse jamais un montant négatif).
+    const requested = new Map((c.req.valid('json').deductions ?? []).map(d => [d.statementId, d.amount]));
+    const deducted  = new Map<number, number>();
+    if (requested.size > 0) {
+      const remaining = new Map<number, number>();
+      for (const r of exported) {
+        if (!remaining.has(r.commercialId)) remaining.set(r.commercialId, await advanceRepo.balanceFor(r.commercialId));
+      }
+      for (const r of exported) {
+        const want = requested.get(r.id) ?? 0;
+        if (want <= 0) continue;
+        const take = round2(Math.min(want, remaining.get(r.commercialId) ?? 0, r.amount));
+        if (take <= 0) continue;
+        remaining.set(r.commercialId, round2((remaining.get(r.commercialId) ?? 0) - take));
+        deducted.set(r.id, take);
+        await advanceRepo.create({
+          crmuserId:      r.commercialId,
+          commercialName: r.commercialName,
+          label:          `Prélèvement sur avance — relevé #${r.id}`,
+          amount:         -take,      // négatif : consomme l'avance
+          statementId:    r.id,       // lien → relâché si le virement est annulé (revert)
+          createdBy:      identity.id,
+        });
+      }
+    }
+
+    // Tout absorbé par les avances → aucun virement à émettre (un lot SEPA vide est invalide).
+    // Les relevés restent `paying` : ils sont réglés par compensation, le DAF les confirmera.
+    const toTransfer = exported.filter(r => round2(r.amount - (deducted.get(r.id) ?? 0)) > 0);
+    if (toTransfer.length === 0) {
+      return c.json({
+        noTransfer: true,
+        absorbed:   exported.length,
+        message:    'Aucun virement à émettre : ces paiements sont intégralement absorbés par les avances.',
+      }, 200);
+    }
+
+    return sepaResponse(exported, { msgId: batchId, at }, deducted);
   });
 
   // Re-télécharge un lot DÉJÀ exporté (relevés `paying`) : même MsgId → la banque dédupe,
@@ -142,7 +207,10 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const rows    = (await payableRows(identity, 'paying')).filter(r => r.sepaBatchId === batchId);
     if (rows.length === 0) return c.json({ error: 'Lot introuvable ou déjà réglé' }, 404);
     const at = new Date(rows[0].sepaAt as string);
-    return sepaResponse(rows, { msgId: batchId, at });
+    // Rejoue le lot À L'IDENTIQUE : on ré-applique les prélèvements d'avance déjà enregistrés
+    // (sans en créer de nouveaux) → même MsgId ET mêmes montants que le fichier d'origine.
+    const deducted = await advanceRepo.deductionsByStatement(rows.map(r => r.id));
+    return sepaResponse(rows, { msgId: batchId, at }, deducted);
   });
 
   // Confirme le virement : paying → paid (transition ATOMIQUE, facture requise, périmètre).
@@ -189,12 +257,16 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const requested = c.req.valid('json').statementIds;
     let reverted = 0;
     const skipped: number[] = [];
+    const released: number[] = [];
     for (const id of requested) {
       const st = await service.findById(id);
       if (!st || !canManage(identity, { commercialId: st.commercialId })) { skipped.push(id); continue; }
       const ok = await service.revertPaying(id);
-      if (ok) reverted++; else skipped.push(id);
+      if (ok) { reverted++; released.push(id); } else skipped.push(id);
     }
+    // Le virement n'a pas eu lieu → l'avance n'a pas été consommée : on relâche les
+    // prélèvements nés de ces relevés, le solde du commercial remonte d'autant.
+    await advanceRepo.releaseForStatements(released);
     return c.json({ ok: skipped.length === 0, reverted, skipped });
   });
 

@@ -21,6 +21,7 @@ export type FeeItemInput = {
   quoteRef?: string;
   quoteDate?: string;
   installDate?: string;
+  installDateKind?: 'pose' | 'mairie' | 'acompte';
   contactId?: number;
   contactName?: string;
   categories?: string[];
@@ -103,6 +104,7 @@ export class StatementRepository {
           sepaBatchId:    commissionStatements.sepaBatchId,
           sepaAt:         commissionStatements.sepaAt,
           total:          commissionStatements.total,
+          closingMonth:   commissionStatements.closingMonth,
           createdAt:      commissionStatements.createdAt,
           itemCount:      sql<number>`count(${feeItems.id})`.as('item_count'),
           // Période réelle du relevé = du plus ancien au plus récent des dates de POSE
@@ -157,14 +159,22 @@ export class StatementRepository {
   // The commercial's current OPEN statement on the admin side: to-validate
   // (generated) OR refused (contested). While one exists, regenerating is a no-op
   // (no parallel statement is created alongside an in-progress/disputed one).
-  async findOpenStatementForCommercial(commercialId: number): Promise<StatementWithItems | null> {
+  // Relevé « ouvert » (generated/contested). Clôture mensuelle : si `closingMonth` est fourni,
+  // on scope AU MOIS (juillet et août sont indépendants → août n'est pas bloqué par juillet
+  // ouvert). Omis = n'importe quel relevé ouvert du commercial (nettoyage d'orphelin, legacy).
+  async findOpenStatementForCommercial(commercialId: number, closingMonth?: string | null): Promise<StatementWithItems | null> {
+    const conds: SQL[] = [
+      eq(commissionStatements.commercialId, commercialId),
+      inArray(commissionStatements.status, ['generated', 'contested']),
+    ];
+    if (closingMonth !== undefined) {
+      // ifnull('') pour matcher aussi les relevés sans mois (borne cumulative non bornée).
+      conds.push(sql`ifnull(${commissionStatements.closingMonth}, '') = ${closingMonth ?? ''}`);
+    }
     const [head] = await this.db
       .select({ id: commissionStatements.id })
       .from(commissionStatements)
-      .where(and(
-        eq(commissionStatements.commercialId, commercialId),
-        inArray(commissionStatements.status, ['generated', 'contested']),
-      ))
+      .where(and(...conds))
       .orderBy(desc(commissionStatements.id))
       .limit(1);
     return head ? this.loadOneWithItems(eq(commissionStatements.id, head.id)) : null;
@@ -225,7 +235,11 @@ export class StatementRepository {
   // status (a deal already on ANY statement isn't pending).
   async getAccountedProjectIds(
     commercialId: number,
-    statuses: StatementStatus[] = ['validated', 'contested', 'accepted', 'paid'],
+    // Un devis présent sur N'IMPORTE QUEL relevé existant du commercial (tout statut, `generated`
+    // inclus) est « compté » → jamais repris dans un autre relevé. Indispensable depuis la clôture
+    // mensuelle : plusieurs mois peuvent être ouverts en même temps → sans `generated` ici, un
+    // devis de juillet (encore `generated`) serait re-tiré dans le relevé d'août (double-compte).
+    statuses: StatementStatus[] = ['generated', 'validated', 'contested', 'accepted', 'approved', 'paying', 'paid'],
   ): Promise<Set<number>> {
     const rows = await this.db
       .select({ dealProjectId: feeItems.dealProjectId })
@@ -273,10 +287,11 @@ export class StatementRepository {
     commercialName: string,
     items: FeeItemInput[],
     idAffiliate = 0,
+    closingMonth: string | null = null,   // mois de référence 'YYYY-MM' (borne cumulative), null si non borné
   ): Promise<StatementWithItems> {
     const [statement] = await this.db
       .insert(commissionStatements)
-      .values({ commercialId, commercialName, idAffiliate, total: 0, status: 'generated' })
+      .values({ commercialId, commercialName, idAffiliate, closingMonth, total: 0, status: 'generated' })
       .returning();
 
     // Le relevé EXISTE désormais. L'insertion des lignes se fait en plusieurs appels D1
@@ -412,8 +427,10 @@ export class StatementRepository {
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'contested')))
       .returning();
     if (!row) return null;
-    // Litige résolu → on efface les contestations ligne à ligne du relevé.
-    await this.db.update(feeItems).set({ disputeAmount: null, disputeComment: null }).where(eq(feeItems.statementId, id));
+    // Litige résolu → on efface les contestations ligne à ligne ET on remet les coches à zéro :
+    // le PROCHAIN relecteur (le commercial re-accepte, ou le fee controller au 2e contrôle après
+    // un retour daf) doit repartir d'une revue vierge, pas hériter des coches de l'étape précédente.
+    await this.db.update(feeItems).set({ disputeAmount: null, disputeComment: null, reviewed: false }).where(eq(feeItems.statementId, id));
     return row;
   }
 
@@ -534,6 +551,7 @@ export class StatementRepository {
       quoteRef:          i.quoteRef ?? null,
       quoteDate:         i.quoteDate ?? null,
       installDate:       i.installDate ?? null,
+      installDateKind:   i.installDateKind ?? null,
       contactId:         i.contactId ?? null,
       contactName:       i.contactName ?? null,
       categories:        i.categories ?? null,
