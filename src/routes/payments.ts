@@ -5,6 +5,9 @@ import { canManage, PERM, type HonoEnv, type Identity } from '../middleware/auth
 import { requirePermission } from '../middleware/guards';
 import type { StatementService } from '../application/statement-service';
 import type { BillingRepository } from '../infrastructure/db/billing-repository';
+import { COMPANY_KEYS, type CompanyAccountRepository } from '../infrastructure/db/company-account-repository';
+import type { CompanyAccountKey } from '../infrastructure/db/schema';
+import { normalizeIban, normalizeBic } from '../lib/iban';
 import type { CrmClient } from '../infrastructure/crm-client';
 import type { StatementStatus } from '../domain/statement-status';
 import { buildSepaXml, newSepaBatchId, type SepaDebtor, type SepaPayment } from '../application/sepa';
@@ -16,7 +19,7 @@ type PayableRow = {
   totalHt: number; vatEligible: boolean; amount: number;
   iban: string | null; bic: string | null; billingName: string | null;
   invoicePath: string | null; invoiceReviewedAt: string | null;
-  sepaBatchId: string | null; sepaAt: string | null;
+  sepaBatchId: string | null; sepaAt: string | null; sepaPayer: 'internal' | 'affiliate' | null;
 };
 
 // Paiement des commissions. Réservé au DAF (SoD : seul habilité à déclencher les
@@ -26,11 +29,20 @@ type PayableRow = {
 //   paying   → [rejet banque] → accepted (revert)
 // L'export ne pioche QUE dans `accepted` → un relevé déjà exporté (paying) ne peut plus
 // repartir. Le re-téléchargement rejoue le MÊME lot (même MsgId) sans nouvel export.
-export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, company: SepaDebtor, crm: CrmClient, advanceRepo: AdvanceRepository) {
+export function paymentsRouter(service: StatementService, billingRepo: BillingRepository, fallbackCompany: SepaDebtor, crm: CrmClient, advanceRepo: AdvanceRepository, companyRepo: CompanyAccountRepository) {
   const router = new Hono<HonoEnv>();
 
   // Paiements = permission fees.payments (rôle global DAF, ownership sur tout).
   router.use('*', requirePermission(PERM.PAYMENTS));
+
+  // Compte débiteur : la BASE d'abord (configurable dans l'écran Paiements), les secrets
+  // Cloudflare COMPANY_* en REPLI. Résolu à chaque requête, donc un changement prend effet
+  // immédiatement, sans redéploiement.
+  async function resolveCompany(key: CompanyAccountKey): Promise<SepaDebtor & { source: 'db' | 'secret' }> {
+    const row = await companyRepo.get(key);
+    if (row?.iban && row?.bic) return { name: row.name, iban: row.iban, bic: row.bic, source: 'db' };
+    return { ...fallbackCompany, source: 'secret' };
+  }
 
   // Relevés d'un STATUT donné DU PÉRIMÈTRE → lignes payables (montant = TTC si assujetti,
   // sinon HT). Garde-fou frontière : montant ≤ 0 exclu (un InstdAmt/CtrlSum négatif fait
@@ -54,6 +66,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
         invoicePath:    s.invoicePath ?? null,
         invoiceReviewedAt: s.invoiceReviewedAt ?? null,
         sepaBatchId:    s.sepaBatchId ?? null,
+        sepaPayer:      s.sepaPayer ?? null,
         sepaAt:         s.sepaAt ?? null,
       };
     }).filter(r => r.amount > 0);
@@ -70,7 +83,8 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   // `deducted` = prélèvement d'avance par relevé : le virement part DIMINUÉ d'autant. Une ligne
   // intégralement absorbée (net 0) est exclue du fichier — la banque rejette un InstdAmt ≤ 0 —
   // mais reste basculée en `paying` : elle est réglée par compensation de l'avance.
-  function sepaResponse(rows: PayableRow[], batch: { msgId: string; at: Date }, deducted?: Map<number, number>): Response {
+  // `debtor` = compte débiteur RÉSOLU par l'appelant (base d'abord, secrets en repli).
+  function sepaResponse(debtor: SepaDebtor, rows: PayableRow[], batch: { msgId: string; at: Date }, deducted?: Map<number, number>): Response {
     const payments: SepaPayment[] = [...rows]
       .sort((a, b) => a.id - b.id)
       .map(r => ({ row: r, net: round2(r.amount - (deducted?.get(r.id) ?? 0)) }))
@@ -82,7 +96,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
       amount:     net,
       remittance: `Commission releve ${r.id} - ${r.billingName || r.commercialName}`,
     }));
-    const xml = buildSepaXml(company, payments, batch);
+    const xml = buildSepaXml(debtor, payments, batch);
     return new Response(xml, {
       status: 200,
       headers: {
@@ -97,6 +111,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
   // pour les lots déjà partis, le prélèvement réellement appliqué.
   router.get('/pending', async (c) => {
     const identity = c.get('identity');
+    const entities = await companyRepo.findAll();
     const [toExport, sending, balances] = await Promise.all([
       payableRows(identity, 'approved'),   // validés au 2e contrôle DAF — à exporter (facture attendue)
       payableRows(identity, 'paying'),
@@ -105,14 +120,64 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     const balanceOf = new Map(balances.map(b => [b.crmuserId, b.balance]));
     const applied   = await advanceRepo.deductionsByStatement(sending.map(r => r.id));
     return c.json({
-      company:  { name: company.name, configured: !!company.iban },
+      // Les DEUX entités payeuses (IBAN jamais en clair : 4 derniers chiffres seulement).
+      // `source: 'secret'` = pas encore saisie dans l'UI → le SEPA retombe sur COMPANY_* .
+      companies: COMPANY_KEYS.map(key => {
+        const row      = entities.find(e => e.key === key);
+        const fallback = !row && !!(fallbackCompany.iban && fallbackCompany.bic);
+        return {
+          key,
+          name:       row?.name ?? (fallback ? fallbackCompany.name : null),
+          configured: !!row || fallback,
+          iban_last4: row?.iban ? row.iban.slice(-4) : (fallback ? fallbackCompany.iban.slice(-4) : null),
+          bic:        row?.bic ?? (fallback ? fallbackCompany.bic : null),
+          source:     row ? 'db' as const : 'secret' as const,
+          updated_at: row?.updatedAt ?? null,
+          updated_by: row?.updatedBy ?? null,
+        };
+      }),
       toExport: toExport.map(r => ({ ...publicRow(r), advance_balance: balanceOf.get(r.commercialId) ?? 0 })),
       sending:  sending.map(r => ({
         ...publicRow(r),
         sepa_batch_id:    r.sepaBatchId,
         sepa_at:          r.sepaAt,
+        sepa_payer:       r.sepaPayer,      // entité qui a payé CE lot (null = export pré-multi-entités)
         advance_deducted: applied.get(r.id) ?? 0,
       })),
+    });
+  });
+
+  // ── Compte débiteur de l'entreprise ────────────────────────────────────────────
+  // ⚠️ SENSIBLE : modifier cet IBAN redirige TOUS les virements de commissions (fraude au faux
+  // virement). Garde-fous : permission `fees.payments` (déjà posée sur le routeur), validation
+  // mod-97 de l'IBAN, IBAN jamais relu en clair (4 derniers chiffres), et trace d'audit portant
+  // `iban_last4` — la clé `iban` étant rédigée par l'audit, on journalise les 4 derniers chiffres
+  // pour garder un trail exploitable sans écrire d'IBAN complet dans audit_log.
+  const companySchema = z.object({
+    name: z.string().trim().min(1).max(140),
+    iban: z.string().trim().min(1),
+    bic:  z.string().trim().min(1),
+  });
+
+  router.put('/company/:key', zValidator('json', companySchema), async (c) => {
+    const key = c.req.param('key') as CompanyAccountKey;
+    if (!COMPANY_KEYS.includes(key)) return c.json({ error: 'Entité inconnue' }, 400);
+    const { name, iban, bic } = c.req.valid('json');
+    const normIban = normalizeIban(iban);
+    if (!normIban) return c.json({ error: 'IBAN invalide' }, 400);
+    const normBic = normalizeBic(bic);
+    if (!normBic)  return c.json({ error: 'BIC invalide (8 ou 11 caractères)' }, 400);
+
+    const identity = c.get('identity');
+    const before   = await companyRepo.get(key);
+    await companyRepo.upsert(key, { name, iban: normIban, bic: normBic }, identity?.name ?? null);
+    return c.json({
+      ok: true,
+      key,
+      // Volontairement exposé : permet au journal d'audit de tracer le CHANGEMENT de compte
+      // (ancien → nouveau) sans jamais contenir un IBAN complet.
+      iban_last4:      normIban.slice(-4),
+      previous_last4:  before?.iban ? before.iban.slice(-4) : null,
     });
   });
 
@@ -124,13 +189,18 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
       statementId: z.number().int().positive(),
       amount:      z.number().positive(),
     })).optional(),
+    // Entité payeuse CHOISIE par le DAF (un pain.001 ne porte qu'UN débiteur, donc un lot = une
+    // entité). Absent = 'internal' (compatibilité avec les appels antérieurs).
+    payer: z.enum(['internal', 'affiliate']).optional(),
   });
 
   // Génère le fichier SEPA pour les relevés sélectionnés ET les bascule accepted → paying
   // (traçage du lot). Un relevé déjà exporté n'est plus `accepted` → jamais ré-exporté.
   router.post('/sepa', zValidator('json', sepaSchema), async (c) => {
+    const payer   = c.req.valid('json').payer ?? 'internal';
+    const company = await resolveCompany(payer);
     if (!company.iban || !company.bic) {
-      return c.json({ error: "Compte débiteur de l'entreprise non configuré (COMPANY_IBAN/BIC)" }, 503);
+      return c.json({ error: "Compte débiteur de l'entreprise non configuré — renseignez-le dans l'écran Paiements" }, 503);
     }
     const identity = c.get('identity');
     const ids   = new Set(c.req.valid('json').statementIds);
@@ -149,7 +219,7 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
     // les relevés RÉELLEMENT basculés (deux exports concurrents → un seul les emporte).
     const batchId  = newSepaBatchId();
     const at       = new Date();
-    const moved    = new Set(await service.markPaying(rows.map(r => r.id), batchId, at.toISOString()));
+    const moved    = new Set(await service.markPaying(rows.map(r => r.id), batchId, at.toISOString(), payer));
     const exported = rows.filter(r => moved.has(r.id));
     if (exported.length === 0) return c.json({ error: 'Ces relevés ont déjà été exportés' }, 409);
 
@@ -193,24 +263,26 @@ export function paymentsRouter(service: StatementService, billingRepo: BillingRe
       }, 200);
     }
 
-    return sepaResponse(exported, { msgId: batchId, at }, deducted);
+    return sepaResponse(company, exported, { msgId: batchId, at }, deducted);
   });
 
   // Re-télécharge un lot DÉJÀ exporté (relevés `paying`) : même MsgId → la banque dédupe,
   // pas de double-virement si le DAF avait perdu le fichier.
   router.post('/sepa/redownload', zValidator('json', batchSchema), async (c) => {
-    if (!company.iban || !company.bic) {
-      return c.json({ error: "Compte débiteur de l'entreprise non configuré (COMPANY_IBAN/BIC)" }, 503);
-    }
     const identity = c.get('identity');
     const batchId = c.req.valid('json').batchId;
     const rows    = (await payableRows(identity, 'paying')).filter(r => r.sepaBatchId === batchId);
     if (rows.length === 0) return c.json({ error: 'Lot introuvable ou déjà réglé' }, 404);
+    // Entité FIGÉE à l'export d'origine (null = lot antérieur au multi-entités → 'internal').
+    const company = await resolveCompany(rows[0].sepaPayer ?? 'internal');
+    if (!company.iban || !company.bic) {
+      return c.json({ error: "Compte débiteur de l'entreprise non configuré — renseignez-le dans l'écran Paiements" }, 503);
+    }
     const at = new Date(rows[0].sepaAt as string);
     // Rejoue le lot À L'IDENTIQUE : on ré-applique les prélèvements d'avance déjà enregistrés
     // (sans en créer de nouveaux) → même MsgId ET mêmes montants que le fichier d'origine.
     const deducted = await advanceRepo.deductionsByStatement(rows.map(r => r.id));
-    return sepaResponse(rows, { msgId: batchId, at }, deducted);
+    return sepaResponse(company, rows, { msgId: batchId, at }, deducted);
   });
 
   // Confirme le virement : paying → paid (transition ATOMIQUE, facture requise, périmètre).

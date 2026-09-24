@@ -264,7 +264,7 @@ export class StatementService {
   transition(id: number, from: StatementStatus, to: StatementStatus) {
     return this.statementRepo.transition(id, from, to);
   }
-  markPaying(ids: number[], batchId: string, at: string) { return this.statementRepo.markPaying(ids, batchId, at); }
+  markPaying(ids: number[], batchId: string, at: string, payer?: 'internal' | 'affiliate') { return this.statementRepo.markPaying(ids, batchId, at, payer); }
   revertPaying(id: number)                      { return this.statementRepo.revertPaying(id); }
   refuse(id: number, comment: string, by: 'commercial' | 'daf', from: Parameters<StatementRepository['refuse']>[3], lines?: Parameters<StatementRepository['refuse']>[4]) { return this.statementRepo.refuse(id, comment, by, from, lines); }
   approve(id: number)                           { return this.statementRepo.approve(id); }

@@ -103,6 +103,7 @@ export class StatementRepository {
           vatEligible:    commissionStatements.vatEligible,
           sepaBatchId:    commissionStatements.sepaBatchId,
           sepaAt:         commissionStatements.sepaAt,
+          sepaPayer:      commissionStatements.sepaPayer,
           total:          commissionStatements.total,
           closingMonth:   commissionStatements.closingMonth,
           createdAt:      commissionStatements.createdAt,
@@ -346,11 +347,12 @@ export class StatementRepository {
   // stampant le lot (MsgId + horodatage). Ne touche QUE les `approved` (validés au 2e
   // contrôle DAF, facture déposée) → un relevé déjà `paying`/`paid` n'est jamais ré-exporté
   // (garde-fou double-virement). Retourne les ids réellement basculés (= ceux du fichier).
-  async markPaying(ids: number[], batchId: string, at: string): Promise<number[]> {
+  async markPaying(ids: number[], batchId: string, at: string, payer?: 'internal' | 'affiliate'): Promise<number[]> {
     if (ids.length === 0) return [];
     const rows = await this.db
       .update(commissionStatements)
-      .set({ status: 'paying', sepaBatchId: batchId, sepaAt: at })
+      // `sepaPayer` fige l'entité utilisée → le re-téléchargement reproduit le MÊME débiteur.
+      .set({ status: 'paying', sepaBatchId: batchId, sepaAt: at, ...(payer ? { sepaPayer: payer } : {}) })
       .where(and(inArray(commissionStatements.id, ids), eq(commissionStatements.status, 'approved')))
       .returning({ id: commissionStatements.id });
     return rows.map(r => r.id);
@@ -361,7 +363,7 @@ export class StatementRepository {
   async revertPaying(id: number): Promise<boolean> {
     const rows = await this.db
       .update(commissionStatements)
-      .set({ status: 'approved', sepaBatchId: null, sepaAt: null })
+      .set({ status: 'approved', sepaBatchId: null, sepaAt: null, sepaPayer: null })
       .where(and(eq(commissionStatements.id, id), eq(commissionStatements.status, 'paying')))
       .returning({ id: commissionStatements.id });
     return rows.length > 0;

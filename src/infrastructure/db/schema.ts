@@ -190,6 +190,10 @@ export const commissionStatements = sqliteTable("commission_statements", {
   // banque dédupe) au lieu d'en générer un nouveau, et de tracer l'envoi. Effacés au revert.
   sepaBatchId: text("sepa_batch_id"),
   sepaAt: text("sepa_at"),
+  // Entité payeuse utilisée pour CET export ('internal' | 'affiliate'). Figée à l'export pour que
+  // le re-téléchargement du lot reproduise le MÊME fichier (même débiteur), même si la config a
+  // changé depuis. Null = exports antérieurs à la gestion multi-entités.
+  sepaPayer: text("sepa_payer").$type<'internal' | 'affiliate'>(),
   // Facture DÉPOSÉE mais recalée par l'OCR : garée en attente de contrôle MANUEL par le
   // DAF (bypass OCR). `pendingOcr` = le résultat OCR (pourquoi ça n'a pas matché), affiché
   // au DAF pour sa revue. Le DAF valide (pending → invoicePath) ou rejette (efface). Le
@@ -358,6 +362,31 @@ export const advances = sqliteTable("advances", {
   crmuserIdx:   index("idx_advances_crmuser").on(t.crmuserId),
   statementIdx: index("idx_advances_statement").on(t.statementId),
 }));
+
+// Comptes DÉBITEURS de l'entreprise (d'où partent les virements), configurables depuis l'écran
+// Paiements. Il y a DEUX entités juridiques : une paie les commerciaux INTERNES, l'autre les
+// AFFILIÉS. Le DAF choisit l'entité au moment de l'export (un fichier pain.001 ne porte qu'UN
+// compte débiteur, donc un lot = une entité).
+//
+// Avant, il n'existait qu'un compte unique en secrets Cloudflare (COMPANY_NAME/IBAN/BIC) : changer
+// de banque imposait une intervention en ligne de commande. Les secrets restent le REPLI quand
+// l'entité choisie n'est pas renseignée — l'ajout de cette table ne casse donc rien.
+//
+// ⚠️ Champ SENSIBLE : modifier un de ces IBAN redirige TOUS les virements de commissions (vecteur
+// classique de fraude au faux virement). D'où : permission `fees.payments` requise, IBAN jamais
+// renvoyé en clair par l'API (4 derniers chiffres seulement), et trace d'audit à chaque changement
+// (`iban_last4` + auteur — la clé `iban` étant rédigée par l'audit, on journalise les 4 derniers
+// chiffres pour garder un trail détectable sans écrire d'IBAN complet dans audit_log).
+export type CompanyAccountKey = 'internal' | 'affiliate';
+
+export const companyAccount = sqliteTable("company_account", {
+  key:       text("key").primaryKey().$type<CompanyAccountKey>(),
+  name:      text("name").notNull(),            // raison sociale (débiteur + partie initiatrice du pain.001)
+  iban:      text("iban").notNull(),
+  bic:       text("bic").notNull(),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  updatedBy: text("updated_by"),
+});
 
 export const commissionStatementsRelations = relations(
   commissionStatements,
